@@ -134,10 +134,21 @@ inline uint32_t spSelEnv() {
   return v;
 }
 inline bool spReuse() { return spSelEnv() != 0u && spModeEnv() == 2 && spLm64Env() <= 0; }
+// ORBIT: opt in only for fresh selection or an eager selection prefix. Replaying a
+// later select graph could replace a slot without running the host dispatch below.
+inline bool spSingleP8Env() {
+  static const bool on = getenv("AF3_FL_SP_SINGLE_P8") && atoi(getenv("AF3_FL_SP_SINGLE_P8")) == 1;
+  // #1244 forces bit 0 for nonzero masks, so the only supported schedules are 0, 1 and 3.
+  return on && spSelEnv() <= 3u;
+}
 inline LF_TLS bool SPARSE_SELECT_PASS = true;
 // (a slot belongs to a block and a direction, not to a running count: a block held in its safe form is dense in some passes only)
 inline LF_TLS int SP_SLOT = -1;
 inline LF_TLS bool SP_CHOSEN[SP_SLOTS] = {};     // this fold's selectors have written the slot
+// A positive n certifies only the stock 16-bit mode-2 P8 writer (including both
+// paired halves) for this block/direction. Zero means unknown or incompatible.
+inline LF_TLS int SP_P8_WRITER_N[SP_SLOTS] = {};
+inline LF_TLS bool SP_P8_RECORD = false;
 inline uint32_t* spSlotBase() {
   static LF_TLS uint32_t* d = nullptr;
   if (!d) { CK(cudaMalloc(&d, (SP_SLOTS * SP_SLOT_WORDS + 16) * 4)); CK(cudaMemset(d, 0, (SP_SLOTS * SP_SLOT_WORDS + 16) * 4)); }
@@ -149,11 +160,15 @@ inline void spFoldReset() {
   (void)spSlotBase();
   SP_SLOT = -1;
   for (bool& c : SP_CHOSEN) c = false;
+  if (spSingleP8Env()) for (int& n : SP_P8_WRITER_N) n = 0;
+  SP_P8_RECORD = false;
   SPARSE_SELECT_PASS = true;
 }
 inline void spPassReset() {
   if (!spReuse() || !SPARSE_PASS) return;
   SP_SLOT = -1;
+  // Capture may be abandoned. Never publish a cached writer based on capture alone.
+  SP_P8_RECORD = spSingleP8Env() && SPARSE_SELECT_PASS && !capturingNow();
 }
 // (#1248: AF3_FL_SP_WHERE bit 1 = the trunk's pairformer blocks (default), bit 2 = the MSA module's pair stacks too
 // (trunk.msaBlocks.<k>, selector blocks 56 + k, and then pairformer blocks from 56 stay dense), bit 8 with bit 2 = those
@@ -6728,7 +6743,9 @@ inline void streamRows16_4x3(const Params& p, int sms, bool useRh, int mode) {
 // (row group, head, query tile) items, other order; a wave then holds two heads' bias and K / V instead of four. Host: headPairOn)
 template <int LAST, bool ROW_HEADS, int EXPF = 16, bool SPLIT = false, bool BT = false, bool HPAIR = false, bool QPK = false>
 __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constant__ Params p) {
-  constexpr bool SPARSE = (EXPF >= 2000 && EXPF < 3000);
+  // +4000 preserves the frozen P8 math and the existing +2000 kernel identities.
+  constexpr bool P8_SINGLE = (EXPF == 4126 || EXPF == 4130);
+  constexpr bool SPARSE = P8_SINGLE || (EXPF >= 2000 && EXPF < 3000);
   constexpr int EXPF_B = EXPF % 2000;
   constexpr bool Q6_OPT = (EXPF_B >= 200);
   constexpr int EF_RAW = EXPF_B % 200;
@@ -6740,6 +6757,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
   static_assert(!HPAIR || (ROW_HEADS && !SPLIT && (EXP_FMA == 24 || EXP_FMA == 28)), "HPAIR: the plain row-major EF24 body only");
   constexpr bool P6 = (EXP_FMA == 28 || EXP_FMA == 30);
   constexpr bool P8 = (EXP_FMA == 26 || EXP_FMA == 30);
+  static_assert(!P8_SINGLE || (LAST == 64 && P8 && !SPLIT && !HPAIR), "single mask requires unsplit LAST64 P8");
   static_assert(!Q6_OPT || (ROW_HEADS && !SPLIT && LAST == 48 && P6), "Q6_OPT: ROW_HEADS LAST48 P6 only");
   constexpr int EF = (P8 || P6) ? 24 : EXP_FMA;
   constexpr int D = 32, NST = 2, QSLOTS = 1;
@@ -6893,6 +6911,8 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
       return mPad & padFull;
     }
     const uint32_t* buf = reinterpret_cast<const uint32_t*>(p.qBias);
+    // The matching stage-2 writer replicated the final mask across the item.
+    if constexpr (P8_SINGLE) return buf[16 + (((row0 >> 2) * heads + h) * 32) + (q0 >> 6)];
     const bool isRg4 = (buf[0] == 2u);
     const int qt0 = q0 >> 6;
     const int nq = (P8 && isPair) ? 2 : ((!P8 && isPair) ? 3 : 4);
@@ -8505,7 +8525,7 @@ inline bool flMultiProd48(int n) {
   return n >= lo;
 }
 template <int LAST>
-inline void streamRows16_4x4(const Params& p, int sms, bool useRh, int mode, bool hPair = false) {
+inline void streamRows16_4x4(const Params& p, int sms, bool useRh, int mode, bool hPair = false, bool p8Writer = false) {
   checkPvHaccScale(p.outSc, p.n, p.use195);
   Params ps = p;
   ps.mProd = flMultiProd48(ps.n) ? 1 : 0;   // (#723)
@@ -8581,7 +8601,15 @@ inline void streamRows16_4x4(const Params& p, int sms, bool useRh, int mode, boo
               auto kernel = streamRows16_4x4K<LAST, RHV, flFz(decltype(efTag)::value) + 2000, false, BTV, false, decltype(qpkTag)::value>;
               constexpr size_t SMEM_SP = SMEM_P8 + 64;
               static LF_TLS bool readySp = false;
-              if (!readySp) { CK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)SMEM_SP)); readySp = true; }
+              bool* ready = &readySp;
+              if constexpr (LAST == 64) {
+                if (p8Writer && ps.rows == ps.n && ps.rows % 8 == 0 && ps.heads == 4 && !ps.nk) {
+                  kernel = streamRows16_4x4K<LAST, RHV, flFz(decltype(efTag)::value) + 4000, false, BTV, false, decltype(qpkTag)::value>;
+                  static LF_TLS bool readySingle = false;
+                  ready = &readySingle;
+                }
+              }
+              if (!*ready) { CK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)SMEM_SP)); *ready = true; }
               if constexpr (BTV) ++BIAST16_LAUNCHES;
               trunkPdlLaunchMask<3>(trunkPdlMask(false, ps.n), kernel, dim3((unsigned)std::min(ps.items, sms)), dim3(640), SMEM_SP, ps);
               return;
@@ -11555,13 +11583,22 @@ inline bool sp16WillRun(const Params& p, int mode) {
   ps.bHint = (uint8_t)(biasHintMode() & 1);
   return flFrozen16(ps, true);
 }
-inline void launchSpSel(const Params& pIn, const void* qPtr, const void* kPtr, int qLayout, int kStrideInfo, bool is8) {
+// True only when this particular 16-bit reader can consume a complete P8 word.
+// A mode-2 header alone is insufficient: other selectors can write per-query masks.
+inline bool launchSpSel(const Params& pIn, const void* qPtr, const void* kPtr, int qLayout, int kStrideInfo, bool is8) {
+  const bool single = spSingleP8Env();
+  const bool p8 = single && !is8 && !(qLayout & 32) && (kStrideInfo & 15) == 2 &&
+                  pIn.heads == 4 && pIn.rows == pIn.n && !pIn.nk && pIn.n > 3 * BQ && pIn.n <= 32 * BQ &&
+                  pIn.n % 8 == 0 && ((pIn.n - 1) % 64) >= 48 && ((pIn.n + 63) / 64) % 4 == 2;
+  int* writerN = nullptr;
   if (spReuse()) {
     SP_SLOT = GATE_OUT.spKey;
     if (SP_SLOT < 0 || SP_SLOT >= SP_SLOTS || pIn.heads != 4) { fprintf(stderr, "AF3_FL_SP_SEL: slot %d of %d, %d heads\n", SP_SLOT, SP_SLOTS, pIn.heads); lfExit(1); }
     const bool keep = !SPARSE_SELECT_PASS && SP_CHOSEN[SP_SLOT] && !(SP_SLOT >= 112 && (spWhereEnv() & 10) == 10);   // (#1248: bits 2 + 8 = MSA-module slots select in every pass)
     SP_CHOSEN[SP_SLOT] = true;
-    if (keep) return;     // (#1244 zero-launch reuse: consumer reads cached slot via spCurDev())
+    if (keep) return p8 && SP_P8_WRITER_N[SP_SLOT] == pIn.n;    // validate the previous writer, never stamp a hit
+    if (single) writerN = &SP_P8_WRITER_N[SP_SLOT];
+    if (writerN) *writerN = 0;                  // invalidate any previous contract before a new write
   }
   constexpr size_t SEL_SMEM = 65536 + 9216;
   const int spTiles = (pIn.n + BQ - 1) / BQ;
@@ -11600,7 +11637,11 @@ inline void launchSpSel(const Params& pIn, const void* qPtr, const void* kPtr, i
                           dim3((unsigned)g8Cnt, (unsigned)pIn.heads), dim3(256), 0u,
                           psSel, qPtr, kPtr, qLayout, kStrideInfo, kvRg4,
                           spPStepEnv(), spRStepEnv(), massTgt, qkSc);
+    // Both stage-2 writers (softmax and QK) replicate the final mask across each P8 item.
+    if (writerN && SP_P8_RECORD && p8) *writerN = pIn.n;
+    return p8;
   }
+  return false;
 }
 // Byte-exact template-stack D=16 R=4 rows x TQ=2 query tiles (QT=16 / L=1000: beats LONG_BIAS by -13..-17 ms on 132 SMs).
 // 4D grouped K+V TMA (16 KiB/stage), 3D 4-row unswizzled Q/G TMA, register-A qa0/qa1 + register gate ga/gb (immediate qEmpty
@@ -13586,6 +13627,7 @@ void runR(const half* qkvg, const half* bias, int stride, OT* out, int n, int he
                                   CU_TENSOR_MAP_SWIZZLE_64B, l2pEnum(2));
               }
               bool spRan16 = false;
+              bool p8Writer = false;
               if (sp16WillRun(p, pvHaccMode16)) {
                 if (spLm64Env() > 0) {
                   if ((useBlk32k || (!tkBlk32kBuf && !qCompact && !blk32kOnly)) && n <= 2048 && at == 0 && (int)r == n) {
@@ -13636,9 +13678,9 @@ void runR(const half* qkvg, const half* bias, int stride, OT* out, int n, int he
                                        ((n % 8) == 0 || (p8Any16 && useRh4x4 && !p.qHp && !p.biasT));
                   const int itemKind16 = isP8_16 ? 2 : 1;
                   const int qLay16 = (p.biasT ? 1 : 0) | (p.qHp ? 2 : 0) | (p.qPre ? 4 : 0) | (useBlk32k ? 8 : 0) | (p.q8_16 ? 16 : 0) | ((qCompact && useBlk32k) ? 64 : 0);
-                  launchSpSel(p, static_cast<const void*>(qkvg),
-                              useBlk32k ? static_cast<const void*>(blk32kBuf) : static_cast<const void*>(qkvg),
-                              qLay16, ((useBlk32k ? blk32kT : 0) << 4) | itemKind16, false);
+                  p8Writer = launchSpSel(p, static_cast<const void*>(qkvg),
+                                         useBlk32k ? static_cast<const void*>(blk32kBuf) : static_cast<const void*>(qkvg),
+                                         qLay16, ((useBlk32k ? blk32kT : 0) << 4) | itemKind16, false);
                   p.qBias = reinterpret_cast<const float*>(spCurDev());
                   ++SPARSE_CALLS; ++SPARSE_PLAIN_CALLS; spRan16 = true;
                 }
@@ -13647,7 +13689,7 @@ void runR(const half* qkvg, const half* bias, int stride, OT* out, int n, int he
               if (last <= 16) streamRows16_4x4<16>(p, sms, useRh4x4, pvHaccMode16, hPair);
               else if (last <= 32) streamRows16_4x4<32>(p, sms, useRh4x4, pvHaccMode16, hPair);
               else if (last <= 48) streamRows16_4x4<48>(p, sms, useRh4x4, pvHaccMode16, hPair);
-              else streamRows16_4x4<BK>(p, sms, useRh4x4, pvHaccMode16, hPair);
+              else streamRows16_4x4<BK>(p, sms, useRh4x4, pvHaccMode16, hPair, p8Writer);
               continue;
             }
             if (use4x3_16 && !avoid4x3L64) {   // (three FP32 accumulators do not fit: else the 4x2 forms)
