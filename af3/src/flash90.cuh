@@ -172,11 +172,11 @@ inline void spFoldReset() {
   SP_P8_RECORD = false;
   SPARSE_SELECT_PASS = true;
 }
-inline void spPassReset() {
+inline void spPassReset(bool allowP8Record) {
   if (!spReuse() || !SPARSE_PASS) return;
   SP_SLOT = -1;
-  // Capture may be abandoned. Never publish a cached writer based on capture alone.
-  SP_P8_RECORD = spSingleP8Env() && SPARSE_SELECT_PASS && !capturingNow();
+  // Only the trunk resets inside capture. Confidence resets before capture and always selects fresh.
+  SP_P8_RECORD = allowP8Record && spSingleP8Env() && SPARSE_SELECT_PASS && !capturingNow();
 }
 // (#1248: AF3_FL_SP_WHERE bit 1 = the trunk's pairformer blocks (default), bit 2 = the MSA module's pair stacks too
 // (trunk.msaBlocks.<k>, selector blocks 56 + k, and then pairformer blocks from 56 stay dense), bit 8 with bit 2 = those

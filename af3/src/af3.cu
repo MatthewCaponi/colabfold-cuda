@@ -900,7 +900,7 @@ static int foldMain(int argc, char** argv) {
                                                         // embed's LN reads the pair before the outer sum overwrites it)
         { prevRowWhole(t, "the recycle copy"); CK(cudaMemcpyAsync(t.prevPair, t.pair, pairs * t.C * (t.p16 ? 2 : 4), cudaMemcpyDeviceToDevice, STREAM)); }
       CK(cudaMemcpyAsync(t.prevSingle, t.single, (size_t)t.n * t.Cs * 4, cudaMemcpyDeviceToDevice, STREAM));
-      fl90::spPassReset();
+      fl90::spPassReset(/*allowP8Record=*/true);
       if (fast) runTrunk<half>(t, none); else runTrunk<float>(t, none);
     };
     {   // (claude: whether this fold's diffusion takes sampler.cuh's one loop graph - the same condition as there, :1013 - so the
@@ -1400,7 +1400,7 @@ static int foldMain(int argc, char** argv) {
         static const int blkEnv = getenv("AF3_PV_BLK") ? atoi(getenv("AF3_PV_BLK")) : 17;
         fl90::PV_BLK_REDONE = fl90::PV_BLK_SAFE >= 0;     // (an earlier seed's hit: the block starts in the safe forms, no look)
         fl90::PV_BLK_LOOK = (fl90::PV_BLK_SAFE < 0 && hasLigand && fast && earlyLook && !trunkRedo && !pvRedo && trunkRedoAllowed()) ? blkEnv : -1;
-        fl90::spPassReset();
+        fl90::spPassReset(/*allowP8Record=*/true);
         if (fast) runTrunk<half>(t, trunkOracle ? seam : none); else runTrunk<float>(t, trunkOracle ? seam : none);
         fl90::PV_BLK_LOOK = -1;
         static const bool blkSafe = !(getenv("AF3_PV_BLK_SAFE") && !atoi(getenv("AF3_PV_BLK_SAFE")));     // (#858)
@@ -2384,12 +2384,15 @@ static int foldMain(int argc, char** argv) {
                               nConfBlocks == t.n && t.n >= fl90::spConfMinNEnv() && t.n <= fl90::flFastMax(!proc().noFp8);
       if (useConfP8) triP8BeginConf(true, t.n, wantConfSp ? (int)cn - 1 : 0);     // (AF3_CONF_TCI8 only where the sparse confidence head runs)
       const unsigned confSpCalls0 = fl90::SPARSE_CALLS;
+      const unsigned confP8Dispatches0 = fl90::P8_SINGLE_DISPATCHES;
       if (wantConfSp) {
         (void)fl90::spBufDev();
         if (fl90::spReuse()) {
           (void)fl90::spSlotBase();
-          for (int si = fl90::SP_CONF_SLOT_BASE; si < fl90::SP_CONF_SLOT_BASE + fl90::SP_CONF_SLOT_CNT; ++si)
+          for (int si = fl90::SP_CONF_SLOT_BASE; si < fl90::SP_CONF_SLOT_BASE + fl90::SP_CONF_SLOT_CNT; ++si) {
             fl90::SP_CHOSEN[si] = false;
+            fl90::SP_P8_WRITER_N[si] = 0;
+          }
         }
         fl90::SPARSE_PASS = true;
       }
@@ -2398,7 +2401,7 @@ static int foldMain(int argc, char** argv) {
       for (int k = 0; k < (int)cn; ++k) {
         if (wantConfSp) {
           fl90::SPARSE_SELECT_PASS = true;   // (before the reset, which may read it) fresh per-sample masks [0..cn-1] for independent 3D poses (eager == graph)
-          fl90::spPassReset();
+          fl90::spPassReset(/*allowP8Record=*/false);
         }
         const float* xkSrc = xs.data() + (size_t)k * atoms3;
         float* beta = pinBeta + (size_t)k * nD * 3;
@@ -2456,8 +2459,9 @@ static int foldMain(int argc, char** argv) {
         fl90::SPARSE_PASS = false;
         fl90::SPARSE_SELECT_PASS = true;
         if (getenv("AF3_FL_SP_TRACE") && atoi(getenv("AF3_FL_SP_TRACE"))) {
-          fprintf(stderr, "[FL_SP_CONF_TRACE] n=%d conf_sp_calls=%u conf_tci8=%d\n",
-                  t.n, fl90::SPARSE_CALLS - confSpCalls0, (int)(useConfP8 && confTci8Env() > 0));
+          fprintf(stderr, "[FL_SP_CONF_TRACE] n=%d conf_sp_calls=%u conf_tci8=%d conf_p8_single_dispatches=%u\n",
+                  t.n, fl90::SPARSE_CALLS - confSpCalls0, (int)(useConfP8 && confTci8Env() > 0),
+                  fl90::P8_SINGLE_DISPATCHES - confP8Dispatches0);
         }
       }
       if (useConfGraph) releaseConcatCopies();
