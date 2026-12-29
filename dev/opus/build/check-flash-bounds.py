@@ -21,6 +21,8 @@ PRELUDE = r"""
 #define LF_TLS thread_local
 #define CK(x) (x)
 constexpr int SMEM=1, SMEM_P8=2, SMEM8=3, QS2_MORE=4, smem1=5;
+constexpr int SMEM_SP=SMEM_P8+64;
+constexpr bool BTV=true;
 constexpr int cudaFuncAttributeMaxDynamicSharedMemorySize=0;
 constexpr int EF=28;
 constexpr int flFz(int e) { return e+100; }
@@ -117,6 +119,11 @@ def cases(q, base, route):
     clean, (_, _, count) = bounds(base, trial, route)
     assert q["stage_dispatch"](clean, route)[1] == q["stage_dispatch"](base, route)[1]
     host, _ = q["stage_dispatch"](trial, route)
+    if route == "flash16" and "bool p8Writer" in launcher:
+        for last in (16, 32, 48, 64):
+            assert host.count(f"warp_stage_{name}<{last}>(p,sms,useRh,mode,hPair,p8Writer);") == 1
+        # Separate +2000 and +4000 launch sites must each get their own guarded setup.
+        assert launcher.count(" + 4000,") == 1 and launcher.count("++P8_SINGLE_DISPATCHES;") == 1
     guard = q["guarded_flash_host"]
     reject(guard, host.replace("auto kernel =", "auto kernel = other;\n  auto kernel =", 1), count)
     if "twoFz" in host:
