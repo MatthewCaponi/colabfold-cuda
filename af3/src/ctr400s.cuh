@@ -216,7 +216,45 @@ CTR_DEVI float fmaxNan(float a, float b) {
   float r; asm("max.NaN.f32 %0, %1, %2;\n" : "=f"(r) : "f"(a), "f"(b)); return r;
 }
 
-template <int LAST_KS = 1>
+// AF3_TRI16_PB8_PAIR: 0 original, 1 pair adjacent groups, 2 also swap odd-lane stores.
+// Keep the raw max checks in column order in all three specializations.
+template <int WIDTH, int PAIR>
+CTR_DEVI void storePb8(uint32_t* row32, bool oddQ, float al, const float* d,
+                       float& mx0, float& mx1, float& mx2, float& mx3) {
+  static_assert(PAIR == 1 || PAIR == 2, "invalid paired PB8 mode");
+  static_assert(WIDTH % 16 == 0, "paired PB8 needs adjacent column groups");
+  // One shuffle carries two packed halves. Each PRMT joins our half to
+  // its peer's. Swapping both selectors and addresses preserves the bytes.
+  const bool swap = PAIR == 2 && oddQ;
+  const unsigned pick0 = oddQ ? (swap ? 0x3276u : 0x1054u) : 0x5410u;
+  const unsigned pick1 = oddQ ? (swap ? 0x1054u : 0x3276u) : 0x7632u;
+  const unsigned flip = swap ? 2u : 0u;
+#pragma unroll
+  for (int b = 0; b < WIDTH / 16; ++b) {
+    unsigned low[2], high[2];
+#pragma unroll
+    for (int k = 0; k < 2; ++k) {
+      const int z = 8 * b + 4 * k;
+      const float v00 = al * d[z], v01 = al * d[z + 1];
+      const float v10 = al * d[z + 2], v11 = al * d[z + 3];
+      mx0 = fmaxNan(mx0, fabsf(v00)); mx1 = fmaxNan(mx1, fabsf(v01));
+      mx2 = fmaxNan(mx2, fabsf(v10)); mx3 = fmaxNan(mx3, fabsf(v11));
+      low[k] = packE4x2(v00, v01);
+      high[k] = packE4x2(v10, v11);
+    }
+    const unsigned lo = low[0] | (low[1] << 16);
+    const unsigned hi = high[0] | (high[1] << 16);
+    const unsigned own = oddQ ? hi : lo;
+    const unsigned other = __shfl_xor_sync(~0u, oddQ ? lo : hi, 1);
+    unsigned first, second;
+    asm("prmt.b32 %0, %1, %2, %3;" : "=r"(first) : "r"(own), "r"(other), "r"(pick0));
+    asm("prmt.b32 %0, %1, %2, %3;" : "=r"(second) : "r"(own), "r"(other), "r"(pick1));
+    row32[4 * b + flip] = first;
+    row32[4 * b + (2 - flip)] = second;
+  }
+}
+
+template <int LAST_KS = 1, int PAIR = 0>
 __global__ void __launch_bounds__(384, 1) contract4sPb8K(const __grid_constant__ ParamsPb8 p) {
   static_assert(LAST_KS >= 1 && LAST_KS <= 4, "ctr4sPb8 LAST_KS");
   extern __shared__ __align__(1024) uint8_t smem[];
@@ -320,16 +358,20 @@ __global__ void __launch_bounds__(384, 1) contract4sPb8K(const __grid_constant__
     asm volatile("barrier.cta.sync %0, 128;\n" :: "r"(1 + w) : "memory");
     const bool oddQ = (q & 1) != 0;
     uint32_t* row32 = reinterpret_cast<uint32_t*>(stg + (16 * wiw + g + (oddQ ? 8 : 0)) * BN + ((q >> 1) * 4));
+    if constexpr (PAIR == 0) {
 #pragma unroll
-    for (int j = 0; j < BN / 8; ++j) {
-      const float v00 = al * d[4 * j + 0], v01 = al * d[4 * j + 1];
-      const float v10 = al * d[4 * j + 2], v11 = al * d[4 * j + 3];
-      mx0 = fmaxNan(mx0, fabsf(v00)); mx1 = fmaxNan(mx1, fabsf(v01));
-      mx2 = fmaxNan(mx2, fabsf(v10)); mx3 = fmaxNan(mx3, fabsf(v11));
-      const uint16_t e0 = packE4x2(v00, v01);
-      const uint16_t e1 = packE4x2(v10, v11);
-      const uint32_t peer = __shfl_xor_sync(~0u, (uint32_t)(oddQ ? e0 : e1), 1);
-      row32[2 * j] = oddQ ? (peer | ((uint32_t)e1 << 16)) : ((uint32_t)e0 | (peer << 16));
+      for (int j = 0; j < BN / 8; ++j) {
+        const float v00 = al * d[4 * j + 0], v01 = al * d[4 * j + 1];
+        const float v10 = al * d[4 * j + 2], v11 = al * d[4 * j + 3];
+        mx0 = fmaxNan(mx0, fabsf(v00)); mx1 = fmaxNan(mx1, fabsf(v01));
+        mx2 = fmaxNan(mx2, fabsf(v10)); mx3 = fmaxNan(mx3, fabsf(v11));
+        const uint16_t e0 = packE4x2(v00, v01);
+        const uint16_t e1 = packE4x2(v10, v11);
+        const uint32_t peer = __shfl_xor_sync(~0u, (uint32_t)(oddQ ? e0 : e1), 1);
+        row32[2 * j] = oddQ ? (peer | ((uint32_t)e1 << 16)) : ((uint32_t)e0 | (peer << 16));
+      }
+    } else {
+      storePb8<BN, PAIR>(row32, oddQ, al, d, mx0, mx1, mx2, mx3);
     }
     asm volatile("fence.proxy.async.shared::cta;\n" ::: "memory");
     asm volatile("barrier.cta.sync %0, 128;\n" :: "r"(1 + w) : "memory");
@@ -345,7 +387,7 @@ __global__ void __launch_bounds__(384, 1) contract4sPb8K(const __grid_constant__
   if (lead) { asm volatile("cp.async.bulk.wait_group 0;\n" ::: "memory"); }
 }
 
-template <int BN_G, int NST_G, int LAST_KS>
+template <int BN_G, int NST_G, int LAST_KS, int PAIR = 0>
 __global__ void __launch_bounds__(384, 1) ctrPb8GeneralK(const __grid_constant__ ParamsPb8 p) {
   static_assert(LAST_KS >= 1 && LAST_KS <= 4 && (BN_G % 16) == 0, "ctrPb8GeneralK shape");
   constexpr int A_TG = BM * 128, B_TG = BN_G * 128, STAGE_G = A_TG + B_TG, STG_G = BM * BN_G;
@@ -445,16 +487,20 @@ __global__ void __launch_bounds__(384, 1) ctrPb8GeneralK(const __grid_constant__
     asm volatile("barrier.cta.sync %0, 128;\n" :: "r"(1 + w) : "memory");
     const bool oddQ = (q & 1) != 0;
     uint32_t* row32 = reinterpret_cast<uint32_t*>(stg + (16 * wiw + g + (oddQ ? 8 : 0)) * BN_G + ((q >> 1) * 4));
+    if constexpr (PAIR == 0) {
 #pragma unroll
-    for (int j = 0; j < BN_G / 8; ++j) {
-      const float v00 = al * d[4 * j + 0], v01 = al * d[4 * j + 1];
-      const float v10 = al * d[4 * j + 2], v11 = al * d[4 * j + 3];
-      mx0 = fmaxNan(mx0, fabsf(v00)); mx1 = fmaxNan(mx1, fabsf(v01));
-      mx2 = fmaxNan(mx2, fabsf(v10)); mx3 = fmaxNan(mx3, fabsf(v11));
-      const uint16_t e0 = packE4x2(v00, v01);
-      const uint16_t e1 = packE4x2(v10, v11);
-      const uint32_t peer = __shfl_xor_sync(~0u, (uint32_t)(oddQ ? e0 : e1), 1);
-      row32[2 * j] = oddQ ? (peer | ((uint32_t)e1 << 16)) : ((uint32_t)e0 | (peer << 16));
+      for (int j = 0; j < BN_G / 8; ++j) {
+        const float v00 = al * d[4 * j + 0], v01 = al * d[4 * j + 1];
+        const float v10 = al * d[4 * j + 2], v11 = al * d[4 * j + 3];
+        mx0 = fmaxNan(mx0, fabsf(v00)); mx1 = fmaxNan(mx1, fabsf(v01));
+        mx2 = fmaxNan(mx2, fabsf(v10)); mx3 = fmaxNan(mx3, fabsf(v11));
+        const uint16_t e0 = packE4x2(v00, v01);
+        const uint16_t e1 = packE4x2(v10, v11);
+        const uint32_t peer = __shfl_xor_sync(~0u, (uint32_t)(oddQ ? e0 : e1), 1);
+        row32[2 * j] = oddQ ? (peer | ((uint32_t)e1 << 16)) : ((uint32_t)e0 | (peer << 16));
+      }
+    } else {
+      storePb8<BN_G, PAIR>(row32, oddQ, al, d, mx0, mx1, mx2, mx3);
     }
     asm volatile("fence.proxy.async.shared::cta;\n" ::: "memory");
     asm volatile("barrier.cta.sync %0, 128;\n" :: "r"(1 + w) : "memory");
@@ -470,23 +516,23 @@ __global__ void __launch_bounds__(384, 1) ctrPb8GeneralK(const __grid_constant__
   if (lead) { asm volatile("cp.async.bulk.wait_group 0;\n" ::: "memory"); }
 }
 #else
-template <int LAST_KS = 1>
+template <int LAST_KS = 1, int PAIR = 0>
 __global__ void contract4sPb8K(const __grid_constant__ ParamsPb8 p) {}
-template <int BN_G, int NST_G, int LAST_KS>
+template <int BN_G, int NST_G, int LAST_KS, int PAIR = 0>
 __global__ void ctrPb8GeneralK(const __grid_constant__ ParamsPb8 p) {}
 #endif
 
-template <int BN_G, int LAST_KS>
+template <int BN_G, int LAST_KS, int PAIR>
 inline void launchPb8General(const ParamsPb8& q, int sms) {
   constexpr int SMEM_G = 4 * (BM * 128 + BN_G * 128) + BM * BN_G + 8 * 8 + 1024;
   static LF_TLS bool attr = false;
-  if (!attr) { smemAttrNamed((ctrPb8GeneralK<BN_G, 4, LAST_KS>), (size_t)SMEM_G, "ctr4s::ctrPb8GeneralK"); attr = true; }
-  pdlLaunch((ctrPb8GeneralK<BN_G, 4, LAST_KS>), dim3((unsigned)std::min(q.tiles, sms)), dim3(384), (size_t)SMEM_G, q);
+  if (!attr) { smemAttrNamed((ctrPb8GeneralK<BN_G, 4, LAST_KS, PAIR>), (size_t)SMEM_G, "ctr4s::ctrPb8GeneralK"); attr = true; }
+  pdlLaunch((ctrPb8GeneralK<BN_G, 4, LAST_KS, PAIR>), dim3((unsigned)std::min(q.tiles, sms)), dim3(384), (size_t)SMEM_G, q);
 }
 
-inline bool contractPb8(int np, int L, size_t cs, int C, float alpha, const __nv_bfloat16* x, const __nv_bfloat16* y,
-                        uint8_t* p, const float* dScale, unsigned* pvOvf, int trig = 0) {
-  if (!pb8Applies(np, L) || C != 128) return false;
+template <int PAIR>
+inline bool contractPb8Impl(int np, int L, size_t cs, int C, float alpha, const __nv_bfloat16* x, const __nv_bfloat16* y,
+                            uint8_t* p, const float* dScale, unsigned* pvOvf, int trig) {
   static const int sms = [] { int dev = 0, k = 114; CK(cudaGetDevice(&dev)); CK(cudaDeviceGetAttribute(&k, cudaDevAttrMultiProcessorCount, dev)); return k; }();
   const std::array<uint64_t, 3> dims = { (uint64_t)L, (uint64_t)L, (uint64_t)C };
   const std::array<uint64_t, 2> str16 = { (uint64_t)np * 2, (uint64_t)cs * 2 };
@@ -501,12 +547,12 @@ inline bool contractPb8(int np, int L, size_t cs, int C, float alpha, const __nv
     q.trig = trig; q.alpha = alpha; q.dScale = dScale; q.pvOvf = pvOvf;
     if (lastKs == 1) {
       static LF_TLS bool attr400 = false;
-      if (!attr400) { smemAttrNamed(contract4sPb8K<1>, (size_t)SMEM_PB8, "ctr4s::contract4sPb8K<1>"); attr400 = true; }
-      pdlLaunch(contract4sPb8K<1>, dim3((unsigned)std::min(q.tiles, sms)), dim3(384), (size_t)SMEM_PB8, q);
+      if (!attr400) { smemAttrNamed(contract4sPb8K<1, PAIR>, (size_t)SMEM_PB8, "ctr4s::contract4sPb8K<1>"); attr400 = true; }
+      pdlLaunch(contract4sPb8K<1, PAIR>, dim3((unsigned)std::min(q.tiles, sms)), dim3(384), (size_t)SMEM_PB8, q);
     } else {
       static LF_TLS bool attr416 = false;
-      if (!attr416) { smemAttrNamed(contract4sPb8K<2>, (size_t)SMEM_PB8, "ctr4s::contract4sPb8K<2>"); attr416 = true; }
-      pdlLaunch(contract4sPb8K<2>, dim3((unsigned)std::min(q.tiles, sms)), dim3(384), (size_t)SMEM_PB8, q);
+      if (!attr416) { smemAttrNamed(contract4sPb8K<2, PAIR>, (size_t)SMEM_PB8, "ctr4s::contract4sPb8K<2>"); attr416 = true; }
+      pdlLaunch(contract4sPb8K<2, PAIR>, dim3((unsigned)std::min(q.tiles, sms)), dim3(384), (size_t)SMEM_PB8, q);
     }
     return true;
   }
@@ -517,10 +563,23 @@ inline bool contractPb8(int np, int L, size_t cs, int C, float alpha, const __nv
   q.mp = tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_UINT8, p, dims, str8, { (uint32_t)bn, 64, 1 }, CU_TENSOR_MAP_SWIZZLE_NONE);
   q.MT = (L + BM - 1) / BM; q.NT = (L + bn - 1) / bn; q.tiles = C * q.MT * q.NT; q.kt = (L + 63) / 64;
   q.trig = trig; q.alpha = alpha; q.dScale = dScale; q.pvOvf = pvOvf;
-  if (lastKs == 1) launchPb8General<208, 1>(q, sms);
-  else if (lastKs == 2) launchPb8General<208, 2>(q, sms);
-  else if (lastKs == 3) launchPb8General<208, 3>(q, sms);
-  else launchPb8General<208, 4>(q, sms);
+  if (lastKs == 1) launchPb8General<208, 1, PAIR>(q, sms);
+  else if (lastKs == 2) launchPb8General<208, 2, PAIR>(q, sms);
+  else if (lastKs == 3) launchPb8General<208, 3, PAIR>(q, sms);
+  else launchPb8General<208, 4, PAIR>(q, sms);
   return true;
+}
+
+inline bool contractPb8(int np, int L, size_t cs, int C, float alpha, const __nv_bfloat16* x, const __nv_bfloat16* y,
+                        uint8_t* p, const float* dScale, unsigned* pvOvf, int trig = 0) {
+  if (!pb8Applies(np, L) || C != 128) return false;
+  // Read once per process. Set before the first call, including graph capture.
+  static const int mode = [] {
+    const char* v = getenv("AF3_TRI16_PB8_PAIR");
+    return v && (v[0] == '1' || v[0] == '2') && !v[1] ? v[0] - '0' : 0;
+  }();
+  if (mode == 1) return contractPb8Impl<1>(np, L, cs, C, alpha, x, y, p, dScale, pvOvf, trig);
+  if (mode == 2) return contractPb8Impl<2>(np, L, cs, C, alpha, x, y, p, dScale, pvOvf, trig);
+  return contractPb8Impl<0>(np, L, cs, C, alpha, x, y, p, dScale, pvOvf, trig);
 }
 }  // namespace ctr4s
