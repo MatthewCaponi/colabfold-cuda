@@ -989,6 +989,7 @@ static int foldMain(int argc, char** argv) {
     lfmath::TRUNK_COARSE = false;
     fl90::SPARSE_PASS = false;
     fl90::SPARSE_CALLS = 0; fl90::SPARSE_LM64_CALLS = 0; fl90::SPARSE_LM64_QKVG_CALLS = 0; fl90::SPARSE_PLAIN_CALLS = 0; fl90::SPARSE_DENSE_CALLS = 0;
+    fl90::P8_SINGLE_DISPATCHES = 0;
     static const bool spModeExplicit = getenv("AF3_FL_SP_MODE") != nullptr;
     const bool spAllowedByMode = !lfmath::allowToma() || spModeExplicit;
     if ((fl90::spModeEnv() == 1 || fl90::spModeEnv() == 2 || fl90::spModeEnv() == 9) && hopperKernels() && lfmath::allowApprox2() && spAllowedByMode) {
@@ -1505,9 +1506,10 @@ static int foldMain(int argc, char** argv) {
     }
     if ((fl90::SPARSE_CALLS || fl90::SPARSE_DENSE_CALLS) && getenv("AF3_FL_SP_TRACE") && atoi(getenv("AF3_FL_SP_TRACE"))) {
       const int spTr = atoi(getenv("AF3_FL_SP_TRACE"));
-      fprintf(stderr, "[FL_SP_TRACE] n=%d mode=%d lm64_cfg=%d calls=%u lm64=%u lm64_qkvg=%u plain_sparse=%u dense=%u\n",
+      fprintf(stderr, "[FL_SP_TRACE] n=%d mode=%d lm64_cfg=%d calls=%u lm64=%u lm64_qkvg=%u plain_sparse=%u dense=%u p8_single_dispatches=%u\n",
               t.n, fl90::spModeEnv(), fl90::spLm64Env(),
-              fl90::SPARSE_CALLS, fl90::SPARSE_LM64_CALLS, fl90::SPARSE_LM64_QKVG_CALLS, fl90::SPARSE_PLAIN_CALLS, fl90::SPARSE_DENSE_CALLS);
+              fl90::SPARSE_CALLS, fl90::SPARSE_LM64_CALLS, fl90::SPARSE_LM64_QKVG_CALLS, fl90::SPARSE_PLAIN_CALLS, fl90::SPARSE_DENSE_CALLS,
+              fl90::P8_SINGLE_DISPATCHES);
       const uint32_t* spTraceBuf = fl90::spReuse() ? ((fl90::SP_SLOT >= 0) ? fl90::spCurDev() : nullptr) : fl90::spBufDev();
       if (spTr >= 2 && fl90::SPARSE_CALLS && spTraceBuf) {
         uint32_t hHdr[16] = {};

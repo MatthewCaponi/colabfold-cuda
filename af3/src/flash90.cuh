@@ -134,12 +134,18 @@ inline uint32_t spSelEnv() {
   return v;
 }
 inline bool spReuse() { return spSelEnv() != 0u && spModeEnv() == 2 && spLm64Env() <= 0; }
-// ORBIT: opt in only for fresh selection or an eager selection prefix. Replaying a
-// later select graph could replace a slot without running the host dispatch below.
+// ORBIT: only eager writers can certify a slot for reuse. Conservatively limit
+// this trial to fresh selection or an initial selection prefix (effective 0, 1, 3).
+inline LF_TLS unsigned P8_SINGLE_DISPATCHES = 0;  // host calls including capture, not graph replays
 inline bool spSingleP8Env() {
-  static const bool on = getenv("AF3_FL_SP_SINGLE_P8") && atoi(getenv("AF3_FL_SP_SINGLE_P8")) == 1;
-  // #1244 forces bit 0 for nonzero masks, so the only supported schedules are 0, 1 and 3.
-  return on && spSelEnv() <= 3u;
+  static const bool on = [] {
+    const char* e = getenv("AF3_FL_SP_SINGLE_P8");
+    if (!e || atoi(e) != 1) return false;
+    if (spSelEnv() <= 3u) return true;
+    fprintf(stderr, "AF3_FL_SP_SINGLE_P8 disabled for effective AF3_FL_SP_SEL=0x%x\n", spSelEnv());
+    return false;
+  }();
+  return on;
 }
 inline LF_TLS bool SPARSE_SELECT_PASS = true;
 // (a slot belongs to a block and a direction, not to a running count: a block held in its safe form is dense in some passes only)
@@ -6745,6 +6751,7 @@ template <int LAST, bool ROW_HEADS, int EXPF = 16, bool SPLIT = false, bool BT =
 __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constant__ Params p) {
   // +4000 preserves the frozen P8 math and the existing +2000 kernel identities.
   constexpr bool P8_SINGLE = (EXPF == 4126 || EXPF == 4130);
+  static_assert(EXPF < 4000 || P8_SINGLE, "unsupported single-word P8 encoding");
   constexpr bool SPARSE = P8_SINGLE || (EXPF >= 2000 && EXPF < 3000);
   constexpr int EXPF_B = EXPF % 2000;
   constexpr bool Q6_OPT = (EXPF_B >= 200);
@@ -6912,7 +6919,9 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
     }
     const uint32_t* buf = reinterpret_cast<const uint32_t*>(p.qBias);
     // The matching stage-2 writer replicated the final mask across the item.
-    if constexpr (P8_SINGLE) return buf[16 + (((row0 >> 2) * heads + h) * 32) + (q0 >> 6)];
+    if constexpr (P8_SINGLE) {
+      return buf[16 + (((row0 >> 2) * heads + h) * 32) + (q0 >> 6)];
+    }
     const bool isRg4 = (buf[0] == 2u);
     const int qt0 = q0 >> 6;
     const int nq = (P8 && isPair) ? 2 : ((!P8 && isPair) ? 3 : 4);
@@ -8598,18 +8607,21 @@ inline void streamRows16_4x4(const Params& p, int sms, bool useRh, int mode, boo
         auto goP8 = [&](auto efTag, auto qpkTag) {
           if constexpr (flFz(decltype(efTag)::value) >= 100) {
             if (ps.qBias != nullptr && flFrozen16(ps, true, true)) {
-              auto kernel = streamRows16_4x4K<LAST, RHV, flFz(decltype(efTag)::value) + 2000, false, BTV, false, decltype(qpkTag)::value>;
               constexpr size_t SMEM_SP = SMEM_P8 + 64;
-              static LF_TLS bool readySp = false;
-              bool* ready = &readySp;
               if constexpr (LAST == 64) {
                 if (p8Writer && ps.rows == ps.n && ps.rows % 8 == 0 && ps.heads == 4 && !ps.nk) {
-                  kernel = streamRows16_4x4K<LAST, RHV, flFz(decltype(efTag)::value) + 4000, false, BTV, false, decltype(qpkTag)::value>;
+                  auto kernel = streamRows16_4x4K<LAST, RHV, flFz(decltype(efTag)::value) + 4000, false, BTV, false, decltype(qpkTag)::value>;
                   static LF_TLS bool readySingle = false;
-                  ready = &readySingle;
+                  if (!readySingle) { CK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)SMEM_SP)); readySingle = true; }
+                  if constexpr (BTV) ++BIAST16_LAUNCHES;
+                  trunkPdlLaunchMask<3>(trunkPdlMask(false, ps.n), kernel, dim3((unsigned)std::min(ps.items, sms)), dim3(640), SMEM_SP, ps);
+                  ++P8_SINGLE_DISPATCHES;
+                  return;
                 }
               }
-              if (!*ready) { CK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)SMEM_SP)); *ready = true; }
+              auto kernel = streamRows16_4x4K<LAST, RHV, flFz(decltype(efTag)::value) + 2000, false, BTV, false, decltype(qpkTag)::value>;
+              static LF_TLS bool readySp = false;
+              if (!readySp) { CK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)SMEM_SP)); readySp = true; }
               if constexpr (BTV) ++BIAST16_LAUNCHES;
               trunkPdlLaunchMask<3>(trunkPdlMask(false, ps.n), kernel, dim3((unsigned)std::min(ps.items, sms)), dim3(640), SMEM_SP, ps);
               return;
