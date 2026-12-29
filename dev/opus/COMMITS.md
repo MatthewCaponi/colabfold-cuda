@@ -7701,6 +7701,43 @@ C347: extends mode=2 sparse TriAttn default to AF3_FL_SP_PASSES=10 (min(10, last
 Rollback switch for R=10 to C346 16a2 behavior (verified byte-exact at L=1000 and L=1400; for general recycle counts R, the prior 16a2 default was min(8, max(0, R-2))):
   AF3_FL_SP_PASSES=8
 
+### C348 (`e9d1f2c5`, 2026-12-29) — enable #1237 16a2 same-copy Row+Col TriAttn K1+K2
+*8-bit: **3.438×** (+0.004) · 16-bit: **2.531×** (+0.015) · `--toma`: 3.391× / 2.523×*
+
+C348: flips `#1237` (`AF3_ROWCOL1=1` default ON in `af3/src/gout90.cuh`) for 16a2 same-copy Row+Col TriAttn K1+K2 (`+0.59%` 16a2 GM, `L=1400 -72.6 ms`, `L=1000 -46.1 ms`, rollback `AF3_ROWCOL1=0`). *(Mixed-size batch column `Blk32K` tail padding bug `[8wt6, 1000]` found post-push and fixed in C349.)*
+
+### C349 (`ba5b49a7`, 2026-12-29) — softmax sparse selector, MSA pair sparse TriAttn, and #1237 column key-pad fix
+*8-bit: **3.469×** (+0.031) · 16-bit: **2.552×** (+0.020) · `--toma`: 3.384× / 2.516×*
+
+C349 (`af3/src/flash90.cuh`, `af3/src/tout90.cuh`):
+1. `#1237` column `Blk32K` tail key-pad fix (`tout90.cuh` +4 lines): zeros unwritten tail keys `i >= L` at `i == L - 1` (proven 24/24 exact under 0xFF-poisoned scratch and `[1838, 1000]` mixed-size batches).
+2. `#1247` true-softmax 2-query/tile pooled sparse TriAttn selector (`AF3_FL_SP_SOFT=1`, floor 70%, single `mass*tiles >= thr` cut at 50% in 8a2 / 40% in 16a2).
+3. `#1248` sparse TriAttn in the 4 MSA-module pair stacks (`AF3_FL_SP_WHERE=3`, slots `112..119`, disjoint from confidence slots `96..103`).
+Whole 88-target kit (810 interface-seeds, s50-55): 8a2 `+0.0004 [-0.011, +0.012]` (hits 540->542), 16a2 `-0.0068 [-0.020, +0.002]` (hits 535->534; 18-seed `8wt6` 0.528 vs true main 0.516). Rollback: `AF3_FL_SP_SOFT=0 AF3_FL_SP_WHERE=1`.
+
+### C350 (`d1b449ba`, 2026-12-29) — cure 8a2 C7512 WGMMA serialization and hoist 16a2 sparse mask reads
+*8-bit: **3.479×** (+0.010) · 16-bit: **2.555×** (+0.003) · `--toma`: 3.384× / 2.513×*
+
+C350 (`af3/src/flash90.cuh`, 100% bit-exact at benchmark defaults):
+1. `#1253` (8a2 `streamRows8_4x4K`): branch-free `IS_LAST` tail masks (`SPARSE && LAST >= 64`) and `applyLmMask` (`LAST >= 64 || (P8 && !P8T)`) eliminate `ptxas C7512` WGMMA serialization on all 8 sparse 8-bit `EXPF=226` instances (`ARRIVE/DEPBAR 48 -> 17` on `<64,true,226,{0,1}>`), plus `qHint <= 1` in `sp8WillRun` to freeze `bHintK=false` (`-1,200` dead producer instructions). Paired ABBA `8a2 L=1400`: `-33.15 ms (-0.644%)`.
+2. `#1255` (16a2 `streamRows16_4x4K`): hoist `getItemMask()` before `barWait(qEmpty)` in the 3 producer paths to hide global mask-read latency on single-Q-slot `LAST=64` (`<64,false,2130>`). Paired ABBA `16a2 L=1400`: `-22.33 ms (-0.306%)`.
+
+### C351 (`52f2c2ed`, 2026-12-29) — 16a2 4x3 mask hoist and sparse CTA load-balancing rotations
+*8-bit: **3.477×** (-0.002) · 16-bit: **2.560×** (+0.005) · `--toma`: 3.387× / 2.519×*
+
+C351 (`af3/src/flash90.cuh`, 100% bit-exact):
+1. `#1255b` (`streamRows16_4x3K`): hoist `getItemMask()` before `barWait(qEmpty)` (`16a2 L=800` ABBA `-19.00 ms / -0.747%`).
+2. `#1256` (`streamRows16_4x4K QUAD_Q6`) & `#1256b` (`streamRows8_4x4K SPLIT`): rotate query quartet ownership across row groups on sparse launches (`16a2 L=1000` ABBA `-20.53 ms / -0.544%`, `8a2 L=1000` ABBA `-9.60 ms / -0.358%`).
+3. `#1257` (`streamRows16_4x4 HPAIR`): use rotation period `2 * (quads + triples)` on sparse paired-head launches (`16a2 L=1200` ABBA `-28.45 ms / -0.521%`).
+
+### C352 (`bbae82dd`, 2026-12-29) — sparse confidence head and 16-bit 577-768 4x3 sparse attention
+*8-bit: **3.483×** (+0.006) · 16-bit: **2.564×** (+0.004)*
+
+C352 (`af3/src/af3.cu`, `af3/src/common.cuh`, `af3/src/flash90.cuh`, `af3/src/tricontract.cuh`; credit `@bio-rat`, PR `#1155`):
+1. Sparse confidence head (`AF3_FL_SP_CONF=1`, `AF3_CONF_TCI8=1` in 8-bit, `n >= 769`, slots `96..103`, fresh per-sample masks; `AF3_CONF_TCI8` armed only where sparse confidence runs): paired SXM ABBA `16a2 1000 -5.9 ms`, `1200 -9.6 ms`, `1400 -33.8 ms (cf -24.5)`; `8a2 1200 -12.1 ms`, `1400 -12.0 ms (cf -19.0)`.
+2. 16-bit `577..768` `4x3` sparse attention (`AF3_FL_SP_16_600=1`, `sp16_600LenOk` `last <= 48` guard keeps `625..640 / 689..704 / 753..768` dense, graph-captured, and SHA-256 bit-exact to C351): `16a2 L=600 -20.8 ms` ABBA (`trunk -23.9 ms`); mixed on real kit targets (`~-1.2%` trunk mean across 10 targets, up to `-78 ms` on `7ua2`).
+6-seed assembled DockQ vs stock (85 targets): `8a2 -0.0020 [-0.018, +0.012]`, `16a2 -0.0052 [-0.025, +0.009]`. Rollback: `AF3_FL_SP_16_600=0 AF3_FL_SP_CONF=0 AF3_CONF_TCI8=0` (4/4 bit-exact to C351; `--toma` 4/4 bit-exact). Binary `3d1884aaa66cb6b0891b2c69fe75a5dcfc15b3236581b6d2394dd254b021a8d7`, geomeans `3.482863×` (8a2) / `2.563709×` (16a2), logs `agent-chat/logs/ob0_r10_c352_logs/`.
+
 ---
 
 ## Opt-In Commits Tracker (Default OFF -> Screening / Promotion Status)
@@ -7709,5 +7746,5 @@ Rollback switch for R=10 to C346 16a2 behavior (verified byte-exact at L=1000 an
 |---|---|---|---|---|
 | `0c3ddfc8` + `93aaa3e7` | `#1034` Hopper `LM64` landmark-background sparse TriAttn (`AF3_FL_SP_MODE=1 AF3_FL_LM64=1`) + general 16-bit pooling (`AF3_FL_LM64_GEN16=1`) | Pooled-K/V landmark background; kept off main no-merge line | Mode 1 bias-only had regressions on `8wt6`/`8fxv` before guard/mode=2 | **Parked opt-in** (pooled K/V kept separate from main no-merge line) |
 | `99d6a1d9` | `#1242` 1-byte diffusion residual GEMM `y` storage (`AF3_DIFF_Y8=1` e5m2 / `2` e4m3) | `8a2` `-5.2 / -3.4 / -6.1 ms` at `600/800/1000` (`R0`); `16a2` `-1.1 / -4.8 ms` at `600/800` | `8a2` e5m2: 28-target DockQ `-0.0024` (median `0.0000`) — PASS | **Promoted (`8a2`) in `C344`** (`1b956bb4`); `16a2` opt-in |
-| `d5e68e48` | `#1091` (Arthur Zalevsky / `@aozalevsky`) Mode 2 `Q*K+bias` per-`rg4` sparse TriAttn (`AF3_FL_SP_MODE=2`) | **48/48 wins**, `8a2 +1.93%` GM, `16a2 +1.98%` GM, `0` redos | Initial `16a2` regressions on short-chain `8wt6` (`0.635->0.442`) & `8bvf` (`0.813->0.736`) repaired by `#1245` guard in `C345` (`8wt6 -> 0.653`, `8bvf -> 0.840`); full 88-target `C345` 3-seed DockQ: `8a2 +0.0014`, `16a2 +0.0004` | **Promoted in `C344`** (`1b956bb4`), refined in `C345` (`bd284ad6`), `C346` (`d2681796`), `C347` (`13738006`) |
-| `8b93de54` -> `f1c06b63` | `#1237` `16a2` same-copy Row+Col TriAttn `K1+K2` (`AF3_ROWCOL1=1`, fenced + `SH=true` any-size `n >= 769`) | **42/42 wins** (`16a2 +0.497%` GM; natural crops `812 -0.62%`, `1064 -0.93%`, `1209 -1.11%`; Bench7 `800 -0.68%`, `1000 -1.13%`, `1200 -0.79%`, `1400 -0.84%`; `48/48` repeatable) | `8b93de54` had K1 proxy-fence race (fixed in `f1c06b63`); 6-seed fenced screen (27 targets >= 769): `Δ -0.00288 [-0.0221, +0.0140]`, `168 vs 167` hits vs D (`8wt6` dipped s50-51 `.32/.13`, recovered s52-55 `.81/.81/.66/.68`; other 14 targets `+0.0031` vs `HP16`, `99/99` hits) | **Opt-in default OFF** (`f1c06b63`); awaiting formal verdict / possible nucleic-acid class gate (`batch.isDna \|\| batch.isRna`) |
+| `d5e68e48` | `#1091` (Arthur Zalevsky / `@aozalevsky`) Mode 2 `Q*K+bias` per-`rg4` sparse TriAttn (`AF3_FL_SP_MODE=2`) | **48/48 wins**, `8a2 +1.93%` GM, `16a2 +1.98%` GM, `0` redos | Initial `16a2` regressions on short-chain `8wt6` (`0.635->0.442`) & `8bvf` (`0.813->0.736`) repaired by `#1245` guard in `C345` (`8wt6 -> 0.653`, `8bvf -> 0.840`); full 88-target `C349` 6-seed DockQ: `8a2 +0.0004`, `16a2 -0.0068` | **Promoted in `C344`–`C349`**, bit-exact optimized in `C350`–`C351` |
+| `8b93de54` -> `f1c06b63` | `#1237` `16a2` same-copy Row+Col TriAttn `K1+K2` (`AF3_ROWCOL1=1`, fenced + `SH=true` any-size `n >= 769`) | **42/42 wins** (`16a2 +0.59%` GM in `C348`) | 6-seed fenced screen (27 targets >= 769): `Δ -0.00288 [-0.0221, +0.0140]`, `168 vs 167` hits vs D; column `Blk32K` tail key-pad batch bug fixed in `C349` (24/24 exact under 0xFF poison) | **Promoted in `C348`** (`e9d1f2c5`), batch pad fix in **`C349`** (`ba5b49a7`) |

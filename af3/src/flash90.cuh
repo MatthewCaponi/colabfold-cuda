@@ -111,6 +111,8 @@ inline uint32_t* spBufDev() {
 //  (bit 0 always forced on). On reuse passes launchSpSel skips BOTH selector kernels completely and the attention consumes
 //  the slot written by the last select pass via a separate reuse CUDA graph -> zero selector launches, zero PDL bubbles.)
 constexpr int SP_SLOTS = 128;
+constexpr int SP_CONF_SLOT_BASE = 96;   // (BIO-RAT #1155: slots 96..103 = the confidence blocks, trunk 0..95, MSA stacks 112..)
+constexpr int SP_CONF_SLOT_CNT  = 8;
 constexpr size_t SP_SLOT_WORDS = 70656;     // header 16 + masks 512 * 4 * 32 + pad, bias LSE 4096 at 65568, bad flags after it
 // (claude #1245: chains shorter than AF3_FL_SP_SHORT tokens - peptides, oligonucleotides, ligands - are averaged away in the selector's
 //  64-token tile means. Bit t = tile t holds a token of such a chain: AF3_FL_SP_SHORT_LVL=1 always keeps it as a key tile, =2 also computes
@@ -183,6 +185,15 @@ inline int spWhereEnv() { static const int v = getenv("AF3_FL_SP_WHERE") ? atoi(
 inline int spMsaSkipEnv() { static const int v = getenv("AF3_FL_SP_MSA_SKIPB") ? atoi(getenv("AF3_FL_SP_MSA_SKIPB")) : 0; return v; }
 inline bool pairformerSparseEligible(const char* pre, int* blk = nullptr) {
   if (!pre) return false;
+  if (spConfEnv() > 0) {                                 // (BIO-RAT #1155)
+    constexpr char kConf[] = "confidence.blocks.";
+    int i = 0; while (i < 18 && pre[i] == kConf[i]) ++i;
+    if (i == 18) {
+      if (pre[18] < '0' || pre[18] >= '0' + SP_CONF_SLOT_CNT / 2 || (pre[19] != '\0' && pre[19] != '.')) return false;
+      if (blk) *blk = SP_CONF_SLOT_BASE / 2 + (pre[18] - '0');
+      return true;
+    }
+  }
   constexpr char kPref[] = "trunk.pairformerBlocks.";
   constexpr char kMsa[] = "trunk.msaBlocks.";
   bool isPf = true, isMsa = true;
@@ -5979,10 +5990,10 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x3K(const __grid_constan
       int q0, row0, h; bool isPair;
       const uint32_t qDst = su(smem) + O_Q;
       for (int k = 0; itemAt(k, q0, row0, h, isPair); ++k) {
-        if (k > 0) barWait(qEmpty, (uint32_t)((k - 1) & 1));
         uint32_t spRem = 0u;
+        if constexpr (SPARSE) { spRem = getItemMask(q0, row0, h, isPair); }     // (fable #1255: read the mask before the wait for the query slot)
+        if (k > 0) barWait(qEmpty, (uint32_t)((k - 1) & 1));
         if constexpr (SPARSE) {
-          spRem = getItemMask(q0, row0, h, isPair);
           wrSpMeta(0, ((uint32_t)__popc(spRem) << 1) | ((spRem >> (tiles - 1)) & 1u));
         }
         const int qC0 = QPK ? 0 : h * D, qR0 = QPK ? (row0 + h * p.qHp) : row0;
@@ -6859,7 +6870,10 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
         if (item >= p.items) return false;
         const uint32_t grp = (uint32_t)(item >> 2);
         const int rg = (heads == 4) ? (int)(grp >> 2) : (int)__umulhi(grp + 1u, p.invH);
-        h = (int)grp - rg * heads; row0 = rg * 4; q0 = (item & 3) * (4 * BQ); isPair = false;
+        // (#1256, ChatGPT's deal + fable's test: G is a multiple of 4 here, so item & 3 gave every CTA ONE query quarter for the whole
+        //  launch; with sparse masks the quarters cost unequal work. Rotate the quartet by its row group: same items, same bytes,
+        //  other owners. Sparse forms only)
+        h = (int)grp - rg * heads; row0 = rg * 4; q0 = ((SPARSE ? (item - rg) : item) & 3) * (4 * BQ); isPair = false;
         return true;
       }
       return split16Item(p, k, c, G, heads, q0, row0, h, isPair);
@@ -7086,9 +7100,11 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
           if constexpr (Q6) {
             auto loLoad = [&](int k, int q0, int row0, int h, bool isPair) {   // (tiles 0 / 1 of item k into bank k & 1)
               const int b = k & 1;
+              // (fable #1255: the mask comes from global memory, by now usually out of L2. Ask for it BEFORE the wait for the query slot: the
+              //  read then runs under the wait in place of ~1 us at every item start. Same values, same order of everything else)
+              const uint32_t mTmp = SPARSE ? getItemMask(q0, row0, h, isPair) : 0u;
               if (k > 1) barWait(qEmpty + b, (uint32_t)(((k >> 1) - 1) & 1));
               if constexpr (SPARSE) {
-                const uint32_t mTmp = getItemMask(q0, row0, h, isPair);
                 const bool useLm = spLmCfg && (mTmp != spFullM);
                 wrSpMeta(b, (((uint32_t)__popc(mTmp) + (useLm ? 1u : 0u)) << 1) | ((mTmp >> (tiles - 1)) & 1u));
                 wrSpMeta(4 + b, useLm ? mTmp : 0u);
@@ -7113,9 +7129,9 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
             }
           } else {
           for (int k = 0; itemAt(k, q0, row0, h, isPair); ++k) {
+            const uint32_t mTmp = SPARSE ? getItemMask(q0, row0, h, isPair) : 0u;     // (fable #1255: before the wait, see loLoad)
             if (k > 0) barWait(qEmpty, (uint32_t)((k - 1) & 1));
             if constexpr (SPARSE) {
-              const uint32_t mTmp = getItemMask(q0, row0, h, isPair);
               const bool useLm = spLmCfg && (mTmp != spFullM);
               wrSpMeta(0, (((uint32_t)__popc(mTmp) + (useLm ? 1u : 0u)) << 1) | ((mTmp >> (tiles - 1)) & 1u));
               wrSpMeta(4, useLm ? mTmp : 0u);
@@ -7150,10 +7166,10 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
       const uint32_t qOff = (FZO ? true : p.q8_16) ? (uint32_t)(Q_TILE / 2) : 0u;
       const uint32_t qB   = (FZO ? true : p.q8_16) ? (uint32_t)(Q_TILE / 2) : (uint32_t)Q_TILE;
       for (int k = 0; itemAt(k, q0, row0, h, isPair); ++k) {
-        if (k > 0) barWait(qEmpty, (uint32_t)((k - 1) & 1));
         uint32_t spRemS = 0u;
+        if constexpr (SPARSE) { spRemS = getItemMask(q0, row0, h, isPair); }     // (fable #1255: before the wait, see loLoad)
+        if (k > 0) barWait(qEmpty, (uint32_t)((k - 1) & 1));
         if constexpr (SPARSE) {
-          spRemS = getItemMask(q0, row0, h, isPair);
           const bool useLm = spLmCfg && (spRemS != spFullM);
           wrSpMeta(0, (((uint32_t)__popc(spRemS) + (useLm ? 1u : 0u)) << 1) | ((spRemS >> (tiles - 1)) & 1u));
           wrSpMeta(4, useLm ? spRemS : 0u);
@@ -8654,7 +8670,10 @@ inline void streamRows16_4x4(const Params& p, int sms, bool useRh, int mode, boo
   }
 #endif
   fillTailBal(ps, sms, 3, nTrip + nPair, nTrip);
-  fillItemDiv(ps, sms, nTrip + nPair, nTrip, nPair, (ps.rows + 3) / 4, nPair == 0 ? 1 : (nTrip + nPair));
+  // (#1257, ChatGPT's rule + fable's test: with paired heads the (query group, head of the pair) pattern repeats every 2 qtp items, so a
+  //  wave shift coprime to qtp alone can leave every CTA on one head of the pair for all its full waves; with sparse masks the two heads
+  //  cost unequal work. Sparse launches ask for 2 qtp. Same items, same bytes, other owners; the tail plan and denQ are unchanged)
+  fillItemDiv(ps, sms, nTrip + nPair, nTrip, nPair, (ps.rows + 3) / 4, nPair == 0 ? 1 : ((hPair && ps.qBias != nullptr) ? 2 : 1) * (nTrip + nPair));
   auto go = [&](auto rhTag, auto efTag) {
     constexpr int EF = decltype(efTag)::value;
     constexpr bool IS_EF24 = (EF == 24 || EF == 28);
@@ -9904,7 +9923,7 @@ __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant
   const int qHpK = (LAST > 32) ? p.qHp : 0;
   const bool qOrdK = (LAST > 32) && ((FZ && !SPARSE) ? 1 : p.qOrd);
   const bool qHintK = (LAST > 32) && ((FZ && !SPARSE) ? 1 : p.qHint) >= 1;
-  const bool bHintK = (FZ ? 0 : p.bHint) || ((LAST > 32) && ((FZ && !SPARSE) ? 1 : p.qHint) >= 2);
+  const bool bHintK = (FZ ? 0 : p.bHint) || ((LAST > 32) && (FZ ? 1 : p.qHint) >= 2);
   auto itemAt = [&](int k, int& q0, int& row0, int& h, bool& isPair) -> bool {
     const int c = (int)blockIdx.x;
     if constexpr (EXP_FMA == 28) {
@@ -10014,6 +10033,13 @@ __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant
         const int g = row0 + h;
         const int hi = (g >= 2 * rg4), r = g - hi * (2 * rg4), lo = (r >= rg4);
         h = 2 * hi + lo; row0 = 4 * (r - lo * rg4);
+      }
+      if constexpr (SPARSE) {
+        // (#1256, ChatGPT's deal + fable's test: G is a multiple of 4, so every CTA kept ONE query quarter for all its full quartets; with
+        //  sparse masks the quarters cost unequal work. Rotate the full quartets by their row group; lone quads and triples keep their
+        //  place. Same items, same bytes, other owners)
+        if (!isPair && (k < p.tailP || (k == p.tailP && c < p.tailE)) && (k * G + c) < p.tailHA)
+          q0 = (((q0 / (4 * BQ)) - (row0 >> 2)) & 3) * (4 * BQ);
       }
       return true;
     }
@@ -10503,9 +10529,16 @@ __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant
     auto applyLmMask = [&](uint32_t (&S)[16], auto nb0Tag, auto nb1Tag) __attribute__((always_inline)) {
       if constexpr (SPARSE) {
         const uint32_t lmMask = __shfl_sync(~0u, rdSpMeta(4 + qs), 0);
-        if (lmMask != 0u) {
-          constexpr int NB0 = decltype(nb0Tag)::value;
-          constexpr int NB1 = decltype(nb1Tag)::value;
+        constexpr int NB0 = decltype(nb0Tag)::value;
+        constexpr int NB1 = decltype(nb1Tag)::value;
+        if constexpr (LAST >= 64 || (P8 && !P8T)) {
+#pragma unroll
+          for (int nb = NB0; nb < NB1; ++nb) {
+            const uint32_t lmM = 0u - ((lmMask >> (4 * nb + tig)) & 1u);
+            S[2 * nb] = (S[2 * nb] & ~lmM) | (0xfc00fc00u & lmM);
+            S[2 * nb + 1] = (S[2 * nb + 1] & ~lmM) | (0xfc00fc00u & lmM);
+          }
+        } else if (lmMask != 0u) {
 #pragma unroll
           for (int nb = NB0; nb < NB1; ++nb) {
             if ((lmMask >> (4 * nb + tig)) & 1u) {
@@ -10587,9 +10620,15 @@ __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant
 #pragma unroll
         for (int nb = N / 8 - 2; nb < N / 8; ++nb) { // ChatGPT #307: LAST = ceil(last/16)*16
           const int j = baseJ + nb * 8;
-          if (j + 1 >= n) {
-            if (j >= n) { S[2 * nb] = 0xfc00fc00u; S[2 * nb + 1] = 0xfc00fc00u; }
-            else { S[2 * nb] = (S[2 * nb] & 0xffffu) | 0xfc000000u; S[2 * nb + 1] = (S[2 * nb + 1] & 0xffffu) | 0xfc000000u; }
+          if constexpr (SPARSE && LAST >= 64) {
+            const uint32_t tmM = ((0u - (uint32_t)(j + 1 >= n)) & 0xffff0000u) | ((0u - (uint32_t)(j >= n)) & 0x0000ffffu);
+            S[2 * nb] = (S[2 * nb] & ~tmM) | (0xfc00fc00u & tmM);
+            S[2 * nb + 1] = (S[2 * nb + 1] & ~tmM) | (0xfc00fc00u & tmM);
+          } else {
+            if (j + 1 >= n) {
+              if (j >= n) { S[2 * nb] = 0xfc00fc00u; S[2 * nb + 1] = 0xfc00fc00u; }
+              else { S[2 * nb] = (S[2 * nb] & 0xffffu) | 0xfc000000u; S[2 * nb + 1] = (S[2 * nb + 1] & 0xffffu) | 0xfc000000u; }
+            }
           }
         }
       }
@@ -10620,9 +10659,15 @@ __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant
 #pragma unroll
         for (int nb = N / 8 - 2; nb < N / 8; ++nb) {
           const int j = baseJ + nb * 8;
-          if (j + 1 >= n) {
-            if (j >= n) { S[2 * nb] = 0xfc00fc00u; S[2 * nb + 1] = 0xfc00fc00u; }
-            else { S[2 * nb] = (S[2 * nb] & 0xffffu) | 0xfc000000u; S[2 * nb + 1] = (S[2 * nb + 1] & 0xffffu) | 0xfc000000u; }
+          if constexpr (SPARSE && LAST >= 64) {
+            const uint32_t tmM = ((0u - (uint32_t)(j + 1 >= n)) & 0xffff0000u) | ((0u - (uint32_t)(j >= n)) & 0x0000ffffu);
+            S[2 * nb] = (S[2 * nb] & ~tmM) | (0xfc00fc00u & tmM);
+            S[2 * nb + 1] = (S[2 * nb + 1] & ~tmM) | (0xfc00fc00u & tmM);
+          } else {
+            if (j + 1 >= n) {
+              if (j >= n) { S[2 * nb] = 0xfc00fc00u; S[2 * nb + 1] = 0xfc00fc00u; }
+              else { S[2 * nb] = (S[2 * nb] & 0xffffu) | 0xfc000000u; S[2 * nb + 1] = (S[2 * nb + 1] & 0xffffu) | 0xfc000000u; }
+            }
           }
         }
       }
@@ -10806,9 +10851,15 @@ __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant
         for (int nb = N / 8 - 2; nb < N / 8; ++nb) {
           if (nb < 2 * LO || nb >= 2 * HI) continue;   // (only the blocks loaded here)
           const int j = baseJ + nb * 8;
-          if (j + 1 >= n) {
-            if (j >= n) { S[2 * nb] = 0xfc00fc00u; S[2 * nb + 1] = 0xfc00fc00u; }
-            else { S[2 * nb] = (S[2 * nb] & 0xffffu) | 0xfc000000u; S[2 * nb + 1] = (S[2 * nb + 1] & 0xffffu) | 0xfc000000u; }
+          if constexpr (SPARSE && LAST >= 64) {
+            const uint32_t tmM = ((0u - (uint32_t)(j + 1 >= n)) & 0xffff0000u) | ((0u - (uint32_t)(j >= n)) & 0x0000ffffu);
+            S[2 * nb] = (S[2 * nb] & ~tmM) | (0xfc00fc00u & tmM);
+            S[2 * nb + 1] = (S[2 * nb + 1] & ~tmM) | (0xfc00fc00u & tmM);
+          } else {
+            if (j + 1 >= n) {
+              if (j >= n) { S[2 * nb] = 0xfc00fc00u; S[2 * nb + 1] = 0xfc00fc00u; }
+              else { S[2 * nb] = (S[2 * nb] & 0xffffu) | 0xfc000000u; S[2 * nb + 1] = (S[2 * nb + 1] & 0xffffu) | 0xfc000000u; }
+            }
           }
         }
       }
@@ -11568,14 +11619,14 @@ inline bool sp8WillRun(const Params& p, int lastW, int mode) {
   const int spTiles = (p.n + BQ - 1) / BQ;
   if (!spBs8Ok || (spMode != 1 && spMode != 2 && spMode != 9) || !SPARSE_PASS || !GATE_OUT.sparseOk || p.nk != 0) return false;
   if (spMode == 2 && spLm64Env() > 0) return false;
-  if (p.n < spMinNEnv() || spTiles < 4 || spTiles > 32) return false;
+  if (!spLenOk(p.n, true) || spTiles < 4 || spTiles > 32) return false;
   if (p.heads != 4 || p.rows != p.n || !p.pv8t || !p.kv8p || !p.out8 || !(p.pv8Th > 6.5f) || p.qBias != nullptr) return false;
   if (!approxExpAllowed() || mode != 3 || !lfmath::allowApprox() || !pv8Env() || !p.use195 || p.outSc != 1.f) return false;
   Params ps = p;
   ps.bHint = (uint8_t)((((biasHintMode() >> 1) & 1) || (((biasHintMode() >> 2) & 1) && ps.n <= 1088)) ? 1 : 0);
   // Sparse consumer reads p.qOrd / p.qHint from __grid_constant__ p so arbitrary non-multiple-of-8 lengths (and N > 1408)
-  // are covered without requiring qPackedOn(n).
-  return (flFzMode() & 2) && ps.use195 && !ps.use246 && ps.k8t && ps.kv8p && !ps.bHint && ps.out8;
+  // are covered without requiring qPackedOn(n). Require qHint <= 1 so bHintK stays compile-time false in FZ sparse kernels.
+  return (flFzMode() & 2) && ps.use195 && !ps.use246 && ps.k8t && ps.kv8p && !ps.bHint && ps.qHint <= 1 && ps.out8;
 }
 inline bool sp16WillRun(const Params& p, int mode) {
   constexpr bool spBs16Ok =
@@ -11588,7 +11639,7 @@ inline bool sp16WillRun(const Params& p, int mode) {
   const int spTiles = (p.n + BQ - 1) / BQ;
   if (!spBs16Ok || (spMode != 1 && spMode != 2 && spMode != 9) || !SPARSE_PASS || !GATE_OUT.sparseOk || p.nk != 0) return false;
   if (spMode == 2 && spLm64Env() > 0) return false;
-  if (p.n < spMinNEnv() || spTiles < 4 || spTiles > 32) return false;
+  if (!spLenOk(p.n, false) || spTiles < 4 || spTiles > 32) return false;
   if (p.heads != 4 || p.rows != p.n || p.qBias != nullptr) return false;
   if (!approxExpAllowed() || mode != 3 || !lfmath::allowApprox()) return false;
   Params ps = p;
@@ -13704,7 +13755,9 @@ void runR(const half* qkvg, const half* bias, int stride, OT* out, int n, int he
               else streamRows16_4x4<BK>(p, sms, useRh4x4, pvHaccMode16, hPair, p8Writer);
               continue;
             }
-            if (use4x3_16 && !avoid4x3L64) {   // (three FP32 accumulators do not fit: else the 4x2 forms)
+            const bool sp16_600 = SPARSE_PASS && sp16_600Env() > 0 && spModeEnv() == 2 && spLm64Env() <= 0 && pvHaccMode16 == 3 &&     // (BIO-RAT #1155)
+                                  approxExpAllowed() && lfmath::allowApprox2() && sp16_600LenOk(n) && at == 0 && (int)r == n;
+            if ((use4x3_16 || sp16_600) && !avoid4x3L64) {   // (three FP32 accumulators do not fit: else the 4x2 forms)
               PV_HACC_USED = true;
               const int nPair = (qt1 % 3 == 0) ? 0 : (qt1 % 3 == 2) ? 1 : 2;
               const int qtp3 = (qt1 - 2 * nPair) / 3 + nPair;
