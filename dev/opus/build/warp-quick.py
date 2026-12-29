@@ -2745,6 +2745,9 @@ def flash_expand(files, route):
     if route in ("flash16", "flash16x3") and "++BIAST16_LAUNCHES" in fun_chk:
         require("inline LF_TLS unsigned BIAST16_LAUNCHES = 0;" in c, "Unexpected transposed-bias launch counter")
         src += "extern LF_TLS unsigned BIAST16_LAUNCHES;\n"
+    if route == "flash16" and "++P8_SINGLE_DISPATCHES" in fun_chk:
+        require("inline LF_TLS unsigned P8_SINGLE_DISPATCHES = 0;" in s, "Unexpected P8 dispatch counter")
+        src += "extern LF_TLS unsigned P8_SINGLE_DISPATCHES;\n"
     if route == "flashd16":
         src += block(s, "inline bool use279Approx()", "\n}")
         if level2:
@@ -2776,9 +2779,11 @@ def flash_expand(files, route):
     decl = fun.split("{", 1)[0].replace("inline void ", "void ")
     paired = route == "flash16" and "hPair" in fun
     if paired:
-        # C209 adds a launch argument. Explicit specializations cannot repeat its default.
-        require(decl.count("int mode, bool hPair = false)") == 1, "Unknown paired-head signature")
-        decl = decl.replace("bool hPair = false)", "bool hPair)")
+        # Explicit specializations must drop the defaults and forward every flag.
+        flags = ["hPair", "p8Writer"] if "p8Writer" in decl else ["hPair"]
+        tail = "int mode" + "".join(f", bool {flag} = false" for flag in flags) + ")"
+        require(decl.count(tail) == 1, "Unknown paired-head signature")
+        decl = decl.replace(tail, tail.replace(" = false", ""))
     if route == "flash16x2":
         require(
             "bool oddSolo = false, int useHacc = -1, int efOverride = -1)" in decl,
@@ -2807,7 +2812,7 @@ def flash_expand(files, route):
     src += "}\n"
     if paired:
         require(src.count(">(p,sms,useRh,mode); }") == 4, "Unknown paired-head wrappers")
-        src = src.replace(">(p,sms,useRh,mode); }", ">(p,sms,useRh,mode,hPair); }")
+        src = src.replace(">(p,sms,useRh,mode); }", ">(p,sms,useRh,mode," + ",".join(flags) + "); }")
     if route == "flash16x2":
         src = src.replace(">(p,sms,useRh,mode); }", ">(p,sms,useRh,oddSolo,useHacc,efOverride); }")
     if route == "flashd16":
@@ -4942,12 +4947,15 @@ def stage_variants(base, inp, p0, exe, args, flags, wd, bank, inventory):
         if route in ("tok3", "tok400"):
             prefix = prefix[:-1] + "ILi7EEE"
         if route in ("flash16", "flash8", "flashd16", "flash16x2", "flash16x3", "flash8x3"):
+            suffix = "" if route == "flashd16" else "bbii" if route == "flash16x2" else "bi"
+            if route == "flash16" and "bool hPair" in host:
+                suffix += "bb" if "bool p8Writer" in host else "b"
             names = {
                 prefix[:-1]
                 + "ILi"
                 + str(i)
                 + "EEEvRKNS_6ParamsEi"
-                + ("" if route == "flashd16" else "bbii" if route == "flash16x2" else "bi" + ("b" if route == "flash16" and "bool hPair" in host else ""))
+                + suffix
                 for i in [16, 32, 48, 64]
             }
             require(names <= strong, "Missing LAST specializations")
