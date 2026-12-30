@@ -915,7 +915,7 @@ __device__ __forceinline__ void mmaPV64E8(float* d, const uint32_t* a, uint64_t 
 // Native SM90 FP8 atom attention (AF3_ATOM_E8, 8a2 --approx=2 multi-wave): reads 256 B/atom qg8 + 256 B/atom kv8,
 // runs 2x m64n128k32.f16.e4m3.e4m3 QK, transposes 8 KiB sV8 (SW64B) -> sVT8 (SW128B+PERM16),
 // runs 4x m64n64k32.f32.e4m3.e4m3 PV, decodes #815 u8 gate with 0 MUFU.TANH. 24,640 B SMEM.
-template <int LB = 6, bool ORD0 = true>
+template <int LB = 6, bool ORD0 = true, bool VT_ONLY = false>
 __global__ void __launch_bounds__(128, LB) atomAttentionWg90E8K(const __grid_constant__ ParamsE8 p) {
 #if defined(__CUDA_ARCH_FEAT_SM90_ALL)
   extern __shared__ __align__(1024) uint8_t smem[];
@@ -1012,7 +1012,34 @@ __global__ void __launch_bounds__(128, LB) atomAttentionWg90E8K(const __grid_con
   }
   barWait(bV, 0);
   // Transpose sV8 [128 keys][64 d] (SWIZZLE_64B) -> sVT8 [64 d][128 keys] (SWIZZLE_128B + PERM16)
-  {
+  if constexpr (VT_ONLY) {
+    // DUKECHRIS (#1530) V transpose only. Keep the stock sums and gate order.
+    const uint32_t kg = (uint32_t)(lane >> 2), a = (uint32_t)(lane & 3);
+    const uint32_t kBase = kg * 16u, sw = kg >> 2;
+    const uint32_t dChunk = (uint32_t)wiw;
+    const uint32_t k0 = 2u * a + sw, k1 = 2u * a + (sw ^ 1u), k2 = 8u + k0, k3 = 8u + k1;
+#pragma unroll 1
+    for (uint32_t i = 0; i < 4; ++i) {
+      const uint32_t dgLo = (kg & 3u) ^ i;
+      const uint32_t dg = (dChunk << 2) | dgLo;
+      const uint32_t dBase = dg * 4u, dIn16 = dgLo << 2;
+      auto ldV = [&](uint32_t k) __attribute__((always_inline)) -> uint32_t {
+        const uint32_t row = kBase + k;
+        return *reinterpret_cast<const uint32_t*>(sV8 + row * 64u + ((dChunk ^ ((row >> 1) & 3u)) << 4) + dIn16);
+      };
+      uint32_t r0 = ldV(k0), r1 = ldV(k1), r2 = ldV(k2), r3 = ldV(k3);
+      if (sw) { uint32_t tm = r0; r0 = r1; r1 = tm; tm = r2; r2 = r3; r3 = tm; }
+      const uint32_t t0 = prmtB32(r0, r1, 0x5140u);
+      const uint32_t t1 = prmtB32(r2, r3, 0x5140u);
+      const uint32_t t2 = prmtB32(r0, r1, 0x7362u);
+      const uint32_t t3 = prmtB32(r2, r3, 0x7362u);
+      const uint32_t col = a * 4u;
+      *reinterpret_cast<uint32_t*>(sVT8 + (dBase + 0u) * 128u + ((kg ^ ((dBase + 0u) & 7u)) << 4) + col) = prmtB32(t0, t1, 0x5410u);
+      *reinterpret_cast<uint32_t*>(sVT8 + (dBase + 1u) * 128u + ((kg ^ ((dBase + 1u) & 7u)) << 4) + col) = prmtB32(t0, t1, 0x7632u);
+      *reinterpret_cast<uint32_t*>(sVT8 + (dBase + 2u) * 128u + ((kg ^ ((dBase + 2u) & 7u)) << 4) + col) = prmtB32(t2, t3, 0x5410u);
+      *reinterpret_cast<uint32_t*>(sVT8 + (dBase + 3u) * 128u + ((kg ^ ((dBase + 3u) & 7u)) << 4) + col) = prmtB32(t2, t3, 0x7632u);
+    }
+  } else {
     const uint32_t kg = (uint32_t)(tid >> 4), dg = (uint32_t)(tid & 15);
     const uint32_t kBase = kg * 16u, dBase = dg * 4u;
     const uint32_t dChunk = dg >> 2, dIn16 = (dg & 3u) << 2;
@@ -2358,6 +2385,7 @@ void crossAttentionBlockT(float* actAll, const AtomStep& st, const AtomBlockCach
           static const bool wgPfEnv = !(getenv("AF3_ATOM_WG_PF") && !atoi(getenv("AF3_ATOM_WG_PF")));
           wp8.pfGate = wgPfEnv ? 1 : 0;
           fl90::PV_HACC_USED = true;
+          static const bool vtOnly = getenv("AF3_ATOM_VT_ONLY") && atoi(getenv("AF3_ATOM_VT_ONLY")) == 1;
           if (!fp8TriHopper()) {
             if (wgUseOrd0)
               pdlLaunch(atomwg::atomAttentionWg90E8Dec16K<6, true>,
@@ -2366,10 +2394,12 @@ void crossAttentionBlockT(float* actAll, const AtomStep& st, const AtomBlockCach
               pdlLaunch(atomwg::atomAttentionWg90E8Dec16K<6, false>,
                         dim3((unsigned)NS, (unsigned)subs, 2u), dim3(128), (size_t)(32768 + 64), wp8);
           } else if (wgUseOrd0)
-            pdlLaunch(atomwg::atomAttentionWg90E8K<6, true>,
+            pdlLaunch(vtOnly ? atomwg::atomAttentionWg90E8K<6, true, true>
+                             : atomwg::atomAttentionWg90E8K<6, true, false>,
                       dim3(2u, (unsigned)NS, (unsigned)subs), dim3(128), (size_t)(24576 + 64), wp8);
           else
-            pdlLaunch(atomwg::atomAttentionWg90E8K<6, false>,
+            pdlLaunch(vtOnly ? atomwg::atomAttentionWg90E8K<6, false, true>
+                             : atomwg::atomAttentionWg90E8K<6, false, false>,
                       dim3((unsigned)NS, (unsigned)subs, 2u), dim3(128), (size_t)(24576 + 64), wp8);
         } else if (wgPlan.ok) {
           atomwg::Params wp{};
