@@ -944,6 +944,7 @@ static int foldMain(int argc, char** argv) {
     cudaGraphExec_t trunkGraph = nullptr;
     cudaGraphExec_t trunkGraphA = nullptr;     // (q534 AF3_CAPSPLIT: the pass's first part, launched before trunkGraph)
     cudaGraphExec_t trunkGraphSpReuse = nullptr;   // (#1244: zero-launch reuse graph when AF3_FL_SP_SEL skips selector)
+    int graphP8WriterN[fl90::SP_SLOTS] = {};
     auto destroyTrunkGraphs = [&]() {
       if (trunkGraph)        { CK(cudaGraphExecDestroy(trunkGraph));        trunkGraph        = nullptr; }
       if (trunkGraphA)       { CK(cudaGraphExecDestroy(trunkGraphA));       trunkGraphA       = nullptr; }
@@ -1366,7 +1367,7 @@ static int foldMain(int argc, char** argv) {
         const bool wantSp = spEligible && !wantTK && !(pass >= spGatePass && spGateDense) && ((spPassesSet || spMode == 2) ? (spHi > 0 && pass < spHi)
                                                                                    : ((hiEff > cr.first) ? wantC : (spHi > 0 && pass < spHi)));
         wantSpReuse = wantSp && fl90::spReuse();
-        const uint32_t spSelMask = fl90::spSelEnv(fp8TriHopper());
+        const uint32_t spSelMask = fl90::spSelEnv(fp8TriHopper(), t.n);
         wantSpSel = !wantSpReuse || (((spSelMask >> std::min(spPassIdx, 31)) & 1u) != 0u);
         if (wantSpReuse && wantSpSel) {
           for (int q = pass, idx = spPassIdx; q < spHi; ++q, ++idx)
@@ -1464,6 +1465,13 @@ static int foldMain(int argc, char** argv) {
       const bool shardGraph = sharded(t);
       const bool useReuseGraph = wantSpReuse && !wantSpSel;
       cudaGraphExec_t& activeGraph = useReuseGraph ? trunkGraphSpReuse : trunkGraph;
+      // A reuse graph captured on sparse pass 2 may outlive the eager pass 3
+      // refresh under LATE16=3. Replay skips launchSpSel's writer check.
+      if (useReuseGraph && activeGraph && fl90::spSingleP8Env() &&
+          memcmp(graphP8WriterN, fl90::SP_P8_WRITER_N, sizeof graphP8WriterN) != 0) {
+        CK(cudaGraphExecDestroy(activeGraph));
+        activeGraph = nullptr;
+      }
       // (nor protenix's: its MSA's row count and its dropout's key change pass to pass, which a replayed graph would fix)
       if (skipLateGraph || !(GRAPHS || shardGraph) || STAGES || !(lastPass >= 7 || t.n >= 200) || shortPair((size_t)t.n * t.n, t.C) || t.native || t.mcOn ||
           // (fable #727, AF3_TC_I8: pass 1 measures the int8 contraction's ranges on the e4m3 forms, so it runs eagerly and pass 2 -
@@ -1471,6 +1479,7 @@ static int foldMain(int argc, char** argv) {
           (!activeGraph && pass == 1 && tci8::measuring()) ||
           (!activeGraph && wantSpReuse && wantSpSel && remSpSel <= 1) ||
           (fl90::spNrLastEnv(fp8TriHopper()) > 0 && wantSpReuse && wantSpSel && remSpSel <= 1) ||     // (#1269: its launch arguments are its own)
+          (!fp8TriHopper() && fl90::spLate16Env() == 3 && t.n >= fl90::spLate16MinNEnv() && wantSpReuse && wantSpSel) ||
           (!activeGraph && wantSpReuse && !wantSpSel && pass + 1 >= spHi) ||
           (!activeGraph && pass == 1 && pass + 1 <= lastPass && msaLate::wantPass(t, pass + 1, msaLateNormal) != msaLateNow) ||
           (!activeGraph && pass == lastPass && (fl90::spModeEnv() == 1 || fl90::spModeEnv() == 2 || fl90::spModeEnv() == 9) && fast && hopperKernels() && lfmath::allowApprox2() && spAllowedByMode && fl90::spLenOk(t.n, fp8TriHopper()) && recycleTolerance <= 0) ||
@@ -1485,6 +1494,9 @@ static int foldMain(int argc, char** argv) {
       }
       bool justCaptured = false;
       if (!activeGraph) {
+        // Save the entry conditions before any forced writes during capture.
+        if (useReuseGraph && fl90::spSingleP8Env())
+          memcpy(graphP8WriterN, fl90::SP_P8_WRITER_N, sizeof graphP8WriterN);
         // (default: short folds only - q534 / q535, C189 GH200 R10, bytes equal everywhere: 200 8a2 trunk -2.4 ms, 160 -3.0, 200 16a2
         // and 400 / 600 level, 1400 8a2 -1.9, 1400 16a2 +5.3 (4/4): the pass's GPU work hides the capture there. AF3_CAPSPLIT=k forces
         // the cut at the k-th forked block, 0 = one graph)
