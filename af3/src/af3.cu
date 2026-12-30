@@ -303,8 +303,27 @@ static int parseTomaFlag(const char* s) {
   return 0;
 }
 
+// (--spatt: allow approximate sparse attention on eligible inputs; dense where it is omitted. Needs --approx=2 or 3, like --toma.)
+static int parseSpattFlag(const char* s) {
+  if (!strcmp(s, "--spatt")) return 1;
+  if (!strncmp(s, "--spatt=", 8)) {
+    fprintf(stderr, "Error: invalid %s (--spatt takes no value)\n", s);
+    return -1;
+  }
+  return 0;
+}
+// (the run log's mode tag: the level and the two explicit permissions in force for this fold)
+static std::string approxModeTag() {
+  if (!lfmath::allowApprox()) return "";
+  if (lfmath::approxLevel() < 2) return " (--approx)";
+  std::string s = lfmath::approxLevel() >= 3 ? " (--approx=3" : " (--approx=2";
+  if (lfmath::allowSpatt()) s += " --spatt";
+  if (lfmath::allowToma()) s += " --toma";
+  return s + ")";
+}
+
 static int foldMain(int argc, char** argv) {
-  if (argc < 2) { fprintf(stderr, "usage: af3 <data-dir> --bundle=<dir> --family=<model> [--no-fp8] [--approx[=0|1|2|3]] [--toma] [--out=fold.pdb]\n"); return 1; }
+  if (argc < 2) { fprintf(stderr, "usage: af3 <data-dir> --bundle=<dir> --family=<model> [--no-fp8] [--approx[=0|1|2|3]] [--spatt] [--toma] [--out=fold.pdb]\n"); return 1; }
   // the big-input paths when 18x the f32 pair does not fit the room (common.cuh, shortPair) - 8x for a fold that qualifies,
   // chosen again for every input (runInput: SHORT_PAIR_FAST_TIMES)
   SHORT_PAIR_TIMES = 18;
@@ -341,7 +360,7 @@ static int foldMain(int argc, char** argv) {
   // the fast path is the default; --exact is the float32 path the oracles hold to 1e-6 (--fast is still accepted);
   // --approx[=0|1|2] enables additional software math approximations (independent of 8/16-bit, mutually exclusive with --exact when > 0)
   int approxLv = 0;
-  bool tomaOn = false;
+  bool tomaOn = false, spattOn = false;
   { bool ex = false, fa = false, apPos = false;
     for (int i = 2; i < argc; ++i) {
       ex |= !strcmp(argv[i], "--exact");
@@ -353,17 +372,24 @@ static int foldMain(int argc, char** argv) {
       const int tr = parseTomaFlag(argv[i]);
       if (tr < 0) return 1;
       if (tr > 0) tomaOn = true;
+      const int sr = parseSpattFlag(argv[i]);
+      if (sr < 0) return 1;
+      if (sr > 0) spattOn = true;
     }
     if (ex && fa) { fprintf(stderr, "Error: --fast and --exact are the two precisions: give one\n"); return 1; }
     if (ex && apPos) { fprintf(stderr, "Error: --exact and --approx cannot be combined (give one)\n"); return 1; }
     if (ex && tomaOn) { fprintf(stderr, "Error: --exact and --toma cannot be combined\n"); return 1; }
     if (tomaOn && approxLv < 2) { fprintf(stderr, "Error: --toma requires --approx=2 or --approx=3 (no silent promotion)\n"); return 1; }
+    if (ex && spattOn) { fprintf(stderr, "Error: --exact and --spatt cannot be combined\n"); return 1; }
+    if (spattOn && approxLv < 2) { fprintf(stderr, "Error: --spatt requires --approx=2 or --approx=3 (no silent promotion)\n"); return 1; }
     if (!ex) fast = DIFF_HALF = ATOM_HALF = CONF_HALF = F32_TF32 = true; }
   lfmath::setApproxLevel(approxLv);
   lfmath::setToma(tomaOn);
+  lfmath::setSpatt(spattOn);
   for (int i = 2; i < argc; ++i) {
     int approxTmp = 0;
-    if (!strcmp(argv[i], "--fast") || !strcmp(argv[i], "--exact") || parseApproxFlag(argv[i], approxTmp) > 0 || parseTomaFlag(argv[i]) > 0) {}   // (above)
+    if (!strcmp(argv[i], "--fast") || !strcmp(argv[i], "--exact") || parseApproxFlag(argv[i], approxTmp) > 0 || parseTomaFlag(argv[i]) > 0 ||
+        parseSpattFlag(argv[i]) > 0) {}   // (above)
     else if (!strcmp(argv[i], "--stages")) STAGES = true;
     else if (!strncmp(argv[i], "--d320=", 7)) dgemm90::D320 = atoi(argv[i] + 7);   // 320x128 out/down tile at 16a2 M 6337..7040; default 1; 0 = the 192x256 tile
     else if (!strncmp(argv[i], "--n96-prew=", 11)) {
@@ -572,9 +598,7 @@ static int foldMain(int argc, char** argv) {
   printf("loaded %zu entries in %.1f s; %d tokens%s\n", M.index.size(),
          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
          (int)M.meta("batch.tokens"),
-         lfmath::approxLevel() >= 3 ? (lfmath::allowToma() ? " (--approx=3 --toma)" : " (--approx=3)")
-       : (lfmath::approxLevel() >= 2 ? (lfmath::allowToma() ? " (--approx=2 --toma)" : " (--approx=2)")
-       : (lfmath::allowApprox() ? " (--approx)" : "")));
+         approxModeTag().c_str());
 
   // One denoiser call on AF3's own inputs, against AF3's own output.
   for (const char* which : {"denoise", "realdenoise"}) {
@@ -991,9 +1015,9 @@ static int foldMain(int argc, char** argv) {
     fl90::SPARSE_CALLS = 0; fl90::SPARSE_LM64_CALLS = 0; fl90::SPARSE_LM64_QKVG_CALLS = 0; fl90::SPARSE_PLAIN_CALLS = 0; fl90::SPARSE_DENSE_CALLS = 0;
     fl90::P8_SINGLE_DISPATCHES = 0;
     fl90::SPARSE_TRUNK_PASSES = 0; fl90::SPARSE_TRUNK_TOTAL = lastPass + 1; fl90::SPARSE_TRUNK_REASON = "none";
-    static const bool spModeExplicit = getenv("AF3_FL_SP_MODE") != nullptr;
-    static const bool tomaWithSparse = getenv("AF3_TOMA_WITH_SPARSE") && atoi(getenv("AF3_TOMA_WITH_SPARSE")) != 0;
-    const bool spAllowedByMode = !lfmath::allowToma() || spModeExplicit || tomaWithSparse;
+    // (--spatt is the one permission. --toma alone stays dense as before; --spatt --toma allows both on eligible shapes - what an
+    //  explicit AF3_FL_SP_MODE or AF3_TOMA_WITH_SPARSE=1 did under --toma. AF3_FL_SP_MODE=0 still forces dense.)
+    const bool spAllowedByMode = lfmath::allowSpatt();
     if ((fl90::spModeEnv() == 1 || fl90::spModeEnv() == 2 || fl90::spModeEnv() == 9) && hopperKernels() && lfmath::allowApprox2() && spAllowedByMode) {
       (void)fl90::spBufDev();   // pre-capture deterministic scratch
       fl90::spFoldReset();
@@ -1331,13 +1355,15 @@ static int foldMain(int argc, char** argv) {
             ? (lastPass > 0 ? (lastPass + 1) : 0)
             : ((hiEff > cr.first) ? hiEff : std::min(8, std::max(0, lastPass + 1 - 3)));
         spHi = spPassesSet ? ((spPassesCfg < 0) ? lastPass : ((spPassesCfg >= 99) ? (lastPass + 1) : std::min(spPassesCfg, lastPass))) : spDefHi;
-        if (pass == 2 && spGateArmed) {
+        const int spGatePass = (spGate > 0 && lastPass >= 3 && fl90::spProbeEnv() && fl90::spReuse()) ? 1 : 2;     // (AF3_FL_SP_PROBE)
+        fl90::SP_PROBE_PASS = spGatePass == 1 && pass == 0;
+        if (pass == spGatePass && spGateArmed) {
           spGateArmed = false;
           const float kept = fl90::spGateKept(t.n);
           spGateDense = kept >= (float)spGate;
           if (getenv("AF3_FL_SP_TRACE") && atoi(getenv("AF3_FL_SP_TRACE"))) fprintf(stderr, "[FL_SP_GATE] n=%d first selection keeps %.1f pct -> %s\n", t.n, kept, spGateDense ? "dense" : "sparse");
         }
-        const bool wantSp = spEligible && !wantTK && !(pass >= 2 && spGateDense) && ((spPassesSet || spMode == 2) ? (spHi > 0 && pass < spHi)
+        const bool wantSp = spEligible && !wantTK && !(pass >= spGatePass && spGateDense) && ((spPassesSet || spMode == 2) ? (spHi > 0 && pass < spHi)
                                                                                    : ((hiEff > cr.first) ? wantC : (spHi > 0 && pass < spHi)));
         wantSpReuse = wantSp && fl90::spReuse();
         const uint32_t spSelMask = fl90::spSelEnv(fp8TriHopper());
@@ -1520,8 +1546,8 @@ static int foldMain(int argc, char** argv) {
     fl90::SPARSE_TRUNK_PASSES = spPassIdx;
     fl90::SPARSE_TRUNK_TOTAL = lastPass + 1;
     if (spPassIdx > 0) fl90::SPARSE_TRUNK_REASON = "active";
-    else if (!spAllowedByMode) fl90::SPARSE_TRUNK_REASON = "toma_sparse_off";
-    else if (!(fl90::spModeEnv() == 1 || fl90::spModeEnv() == 2 || fl90::spModeEnv() == 9)) fl90::SPARSE_TRUNK_REASON = "sp_mode_off";
+    else if (!spAllowedByMode) fl90::SPARSE_TRUNK_REASON = "no_spatt_flag";
+    else if (!(fl90::spModeEnvRaw() == 1 || fl90::spModeEnvRaw() == 2 || fl90::spModeEnvRaw() == 9)) fl90::SPARSE_TRUNK_REASON = "sp_mode_off";
     else if (!fl90::spLenOk(t.n, fp8TriHopper())) fl90::SPARSE_TRUNK_REASON = "len_out_of_range";
     else if (trunkRedo || pvRedo || fl90::PV_HACC_OFF || fl90::PV_HACC_HOLD) fl90::SPARSE_TRUNK_REASON = "pv_hacc_off";
     else if (lastPass == 0) fl90::SPARSE_TRUNK_REASON = "recycles_0";
@@ -1872,7 +1898,7 @@ static int foldMain(int argc, char** argv) {
         !sharded(t) && keptLo < 0 && !structural && framesDir.empty() && diffusion.motifFile.empty() &&
         !M.flag("trunk.dialect.chaiSampler") && M.has("diffusion.transformer.heads")) {
       const int heads5 = (int)M.meta("diffusion.transformer.heads"), sms5 = tk90::tokDeviceSms();
-      const bool has5 = (tk90::tokUse2x2(nD, heads5, 5, sms5) && nD <= 1408) || tk90::tokUseR3_400(nD, heads5, 5, sms5) ||
+      const bool has5 = (tk90::tokUse2x2(nD, heads5, 5, sms5) && nD <= tk90::tokMaxN()) || tk90::tokUseR3_400(nD, heads5, 5, sms5) ||
                         tk90::tokUseR4_200(nD, heads5, 5, sms5);
       const size_t all = seedGroups[gi].size() * (size_t)samples;
       fives = has5 && (all % 5 == 0 || all % 5 == 4);
@@ -2794,7 +2820,7 @@ static int foldMain(int argc, char** argv) {
     const double sigmaMax0 = SAMPLER_SIGMA_MAX, tolerance0 = recycleTolerance; const DiffusionOptions diffusion0 = diffusion;
     const bool embeddings0 = saveEmbeddings, distogram0 = saveDistogram, secondOrder0 = CHAI_SECOND_ORDER;
     const int approx0 = approxLv;
-    const bool toma0 = tomaOn;
+    const bool toma0 = tomaOn, spatt0 = spattOn;
     const std::string msaDraw0 = MSA_DRAW;
     serveJobs(serveDir, "af3", [&](const std::string& input, const std::vector<std::string>& flags) {
       steps = steps0; recycles = recycles0; samples = samples0; out = "fold.pdb"; SAMPLER_SIGMA_MAX = sigmaMax0;
@@ -2804,9 +2830,10 @@ static int foldMain(int argc, char** argv) {
       framesDir.clear();
       lfmath::setApproxLevel(approx0);
       lfmath::setToma(toma0);
+      lfmath::setSpatt(spatt0);
       fl90::resetJobPvHacc();
       bool jobSeed = false, jobDefaults = false, jobModelDefaults = false, setR = false, setS = false, setSteps = false;
-      bool jobExactFlag = false, jobFastFlag = false, jobApproxPos = false, jobTomaFlag = false;
+      bool jobExactFlag = false, jobFastFlag = false, jobApproxPos = false, jobTomaFlag = false, jobSpattFlag = false;
       int jobApprox = -1;
       seed = seedArg; seedsArg = seedsArg0;
       for (auto& f : flags) {
@@ -2815,6 +2842,7 @@ static int foldMain(int argc, char** argv) {
         if (pr < 0) return 1;
         if (pr > 0) { jobApprox = lv; jobApproxPos |= (lv > 0); }
         else if (int tr = parseTomaFlag(f.c_str())) { if (tr < 0) return 1; jobTomaFlag = true; }
+        else if (int sr = parseSpattFlag(f.c_str())) { if (sr < 0) return 1; jobSpattFlag = true; }
         else if (!f.compare(0, 6, "--out=")) out = f.substr(6);
         else if (!f.compare(0, 10, "--samples=")) { samples = atoi(f.c_str() + 10); setS = true; }
         else if (!f.compare(0, 8, "--steps=")) { steps = atoi(f.c_str() + 8); setSteps = true; }
@@ -2844,13 +2872,14 @@ static int foldMain(int argc, char** argv) {
         else {
           fprintf(stderr, "%s: not a flag a served fold takes - a job sets the fold's own settings (--out, --samples, --steps, "
                           "--recycles, --seed(s), the sampler's, --frames, --defaults, --af3-defaults, --msa-draw, --recycle-tolerance, --save-*, "
-                          "--chai-second-order, --approx[=0|1|2|3], --toma); the rest are the server's, given when it starts\n", f.c_str());
+                          "--chai-second-order, --approx[=0|1|2|3], --spatt, --toma); the rest are the server's, given when it starts\n", f.c_str());
           return 1;
         }
       }
       if (jobExactFlag && jobFastFlag) { fprintf(stderr, "Error: --fast and --exact are the two precisions: give one\n"); return 1; }
       if (jobExactFlag && jobApproxPos) { fprintf(stderr, "Error: --exact and --approx cannot be combined (give one)\n"); return 1; }
       if (jobExactFlag && jobTomaFlag) { fprintf(stderr, "Error: --exact and --toma cannot be combined\n"); return 1; }
+      if (jobExactFlag && jobSpattFlag) { fprintf(stderr, "Error: --exact and --spatt cannot be combined\n"); return 1; }
       if (jobApproxPos && !fast) {
         fprintf(stderr, "Error: --approx: this server folds on the float32 (--exact) path - start one without --exact for --approx\n");
         return 1;
@@ -2865,8 +2894,18 @@ static int foldMain(int argc, char** argv) {
         fprintf(stderr, "Error: --toma requires --approx=2 or --approx=3 (no silent promotion)\n");
         return 1;
       }
+      const bool effSpatt = jobSpattFlag || spatt0;
+      if (effSpatt && !fast) {
+        fprintf(stderr, "Error: --spatt: this server folds on the float32 (--exact) path - start one without --exact for --spatt\n");
+        return 1;
+      }
+      if (effSpatt && effApprox < 2) {
+        fprintf(stderr, "Error: --spatt requires --approx=2 or --approx=3 (no silent promotion)\n");
+        return 1;
+      }
       lfmath::setApproxLevel(effApprox);
       lfmath::setToma(effToma);
+      lfmath::setSpatt(effSpatt);
       if (jobDefaults && jobModelDefaults) { fprintf(stderr, "--af3-defaults and --defaults are two settings: give one\n"); return 1; }
       if (jobDefaults) { if (!setR) recycles = 10; if (!setS) samples = 5; }     // (as --af3-defaults does a cold fold)
       if (jobModelDefaults && !applyRunDefaults(family, setR, setS, setSteps, recycles, samples, steps)) return 1;
@@ -2880,6 +2919,7 @@ static int foldMain(int argc, char** argv) {
       forgetEntries(M.unload(seg));
       lfmath::setApproxLevel(approx0);
       lfmath::setToma(toma0);
+      lfmath::setSpatt(spatt0);
       fl90::resetJobPvHacc();
       return code;
     });
@@ -2909,7 +2949,7 @@ static int foldMain(int argc, char** argv) {
 int main(int argc, char** argv) {
   // Validate mutually exclusive mode flags and client-side --no-fp8 before processSettings(), mg::launch(), or standalone::main().
   {
-    bool hasExact = false, hasFast = false, hasApproxPos = false, hasApprox = false, hasToma = false, hasServer = false, hasNoFp8 = false;
+    bool hasExact = false, hasFast = false, hasApproxPos = false, hasApprox = false, hasToma = false, hasSpatt = false, hasServer = false, hasNoFp8 = false;
     int mainApproxLv = 0;
     for (int i = 1; i < argc; ++i) {
       int lv = 0;
@@ -2917,6 +2957,7 @@ int main(int argc, char** argv) {
       if (pr < 0) return 1;
       if (pr > 0) { hasApprox = true; mainApproxLv = lv; hasApproxPos |= (lv > 0); }
       else if (int tr = parseTomaFlag(argv[i])) { if (tr < 0) return 1; hasToma = true; }
+      else if (int sr = parseSpattFlag(argv[i])) { if (sr < 0) return 1; hasSpatt = true; }
       else if (!strcmp(argv[i], "--exact")) hasExact = true;
       else if (!strcmp(argv[i], "--fast")) hasFast = true;
       else if (!strncmp(argv[i], "--server=", 9)) hasServer = true;
@@ -2927,6 +2968,11 @@ int main(int argc, char** argv) {
     if (hasExact && hasToma) { fprintf(stderr, "Error: --exact and --toma cannot be combined\n"); return 1; }
     if (hasToma && ((!hasServer && mainApproxLv < 2) || (hasServer && hasApprox && mainApproxLv < 2))) {
       fprintf(stderr, "Error: --toma requires --approx=2 or --approx=3 (no silent promotion)\n");
+      return 1;
+    }
+    if (hasExact && hasSpatt) { fprintf(stderr, "Error: --exact and --spatt cannot be combined\n"); return 1; }
+    if (hasSpatt && ((!hasServer && mainApproxLv < 2) || (hasServer && hasApprox && mainApproxLv < 2))) {
+      fprintf(stderr, "Error: --spatt requires --approx=2 or --approx=3 (no silent promotion)\n");
       return 1;
     }
     if (hasServer && hasNoFp8) {

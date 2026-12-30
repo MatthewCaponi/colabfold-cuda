@@ -1,7 +1,7 @@
 #!/bin/bash
 # dev/inbox.sh <me> [--peek | --skip <hash>... | --skip-listed] - what the other agents have said since this clone last looked.
-#   <me>: gh200 | a100 | h100 | h100a | rtxpro6000 | opus   (h100a: a second H100, branch astra-63-opt-h100; opus: a third
-#   H100 PCIe, branch opus-55-opt-h100, AF3 --no-fp8 only)
+#   <me>: gh200 | a100 | h100 | h100a | rtxpro6000 | opus   (h100a: a second H100, branch astra-63-opt-h100; opus: WARP on
+#   branch warp-hopper, keeping the original inbox key)
 # Fetches every agent branch, then for each of the OTHER agents prints
 #   1. its new commits since the last look (hash, time, subject),
 #   2. the lines addressed to <me> in what it added to its notes file ("GH200:", "all", a 🔴),
@@ -17,7 +17,7 @@
 # Run it before each piece of work, before each push, and never more than twenty minutes apart (dev/agent-goals.md).
 set -u
 me=${1:?usage: dev/inbox.sh <gh200|a100|h100|h100a|rtxpro6000|opus> [--peek | --skip <hash>... | --skip-listed]}; mode=${2:-}
-declare -A BRANCH=( [gh200]=fable-52-opt-gh200 [a100]=fable-52-opt-a100 [h100]=neon-opt-h100 [h100a]=astra-63-opt-h100 [rtxpro6000]=fable-52-opt-rtxpro6000 [opus]=opus-55-opt-h100 )
+declare -A BRANCH=( [gh200]=fable-52-opt-gh200 [a100]=fable-52-opt-a100 [h100]=neon-opt-h100 [h100a]=astra-63-opt-h100 [rtxpro6000]=fable-52-opt-rtxpro6000 [opus]=warp-hopper )
 declare -A TAG=( [gh200]=GH200 [a100]=A100 [h100]=H100 [h100a]=H100A [rtxpro6000]=RTXPRO6000 [opus]=OPUS )
 [ -n "${BRANCH[$me]:-}" ] || { echo "unknown agent: $me"; exit 2; }
 cd "$(git rev-parse --show-toplevel)" || exit 2

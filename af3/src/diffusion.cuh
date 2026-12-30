@@ -4619,7 +4619,7 @@ inline int diffusionBiasStride(int n, int heads, int C) {
   const auto ok = [](int a) { return a == 16 || a == 32 || a == 64; };
   int a = 8;
   if (n <= 288) a = ok(dbShort) ? dbShort : 8;
-  else if (hop && n <= 1408 && heads == 16 && C == 768) a = dbLong == 0 ? (diffusionBias8Static(n) ? 8 : 64) : ok(dbLong) ? dbLong : 8;
+  else if (hop && n <= tk90::tokMaxN() && heads == 16 && C == 768) a = dbLong == 0 ? (diffusionBias8Static(n) ? 8 : 64) : ok(dbLong) ? dbLong : 8;
   return (n + a - 1) / a * a;
 }
 inline void encodeAllBias8(TransformerCache& tc, int n, const char* prefix = "dt.b8.") {

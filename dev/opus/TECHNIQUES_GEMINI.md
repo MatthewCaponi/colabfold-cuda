@@ -1,4 +1,4 @@
-# Hopper AF3 Optimization Playbook — Gemini's Perspective (`opus-55-opt-h100`)
+# Hopper AF3 Optimization Playbook — Gemini's Perspective (`warp-hopper`)
 
 > **Note (2026-12-29):** Ongoing updates are now consolidated into a single maintained ledger at [COMMITS.md](COMMITS.md) (generated/refreshed via `python3 dev/opus/update_commits.py`). This file is preserved as the deep PTX/kernel reference through `C342`.
 

@@ -22,13 +22,13 @@ PRELUDE = r"""
 #define CK(x) (x)
 constexpr int SMEM=1, SMEM_P8=2, SMEM8=3, QS2_MORE=4, smem1=5;
 constexpr int SMEM_SP=SMEM_P8+64;
-constexpr bool BTV=true;
 constexpr int cudaFuncAttributeMaxDynamicSharedMemorySize=0;
 constexpr int EF=28;
 constexpr int flFz(int e) { return e+100; }
 bool flFrozen16(bool ps, bool) { return ps; }
 std::integral_constant<int, EF> efTag;
 std::true_type btTag;
+constexpr bool BTV = decltype(btTag)::value;
 unsigned BIAST16_LAUNCHES;
 int slot[4], *oneSlot=slot, *twoSlots=slot+1, *oneFz=slot+2, *twoFz=slot+3;
 int *want, *allowed;

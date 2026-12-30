@@ -38,6 +38,28 @@ the selected kernel is checked before setting its attribute, including on a warm
 and D16 launchers keep their fixed 640-thread geometry. Changing
 the launch bound and matching the launch size alone does not make a kernel safe at the new size.
 
+## Probe native E8 atom attention
+
+Run this before and after a body edit to `atomwg::atomAttentionWg90E8K` in
+`af3/src/atom.cuh`. Choose either or both orders to compare registers, spills
+and static instructions. Use the same tools as for `check-launchers.py --compile`
+with the cuBLAS headers installed. No GPU or split is needed.
+
+```bash
+tools=dev/opus/build
+python3 -B "$tools/warp-quick.py" --src "$PWD" --sass \
+  --probe 'atomAttentionWg90E8K<6,true>' \
+  --probe 'atomAttentionWg90E8K<6,false>'
+```
+
+Each temporary object has its own `fl90::LF_FL_PVOVF` for the direct overflow
+write. The tool discards the object after inspection. It does not check host
+dispatch or link an executable. Use a full split for signature or launcher
+changes and for runtime measurements. The `atompl` dispatcher still targets H2.
+
+Run `python3 -B "$tools/check-atom-e8.py"` to check extraction with Python
+and the initialized `cpp` submodule alone.
+
 ## Make the first split
 
 Use GCC with C++17, GNU binutils including `c++filt`, and the CUDA toolkit with `nvcc`,

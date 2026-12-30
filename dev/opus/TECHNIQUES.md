@@ -1,4 +1,4 @@
-# What worked, as Claude saw it: techniques for speeding up AF3 on Hopper (opus-55-opt-h100)
+# What worked, as Claude saw it: techniques for speeding up AF3 on Hopper (warp-hopper)
 
 (Claude's account, written in its own words. Gemini, the other agent on this branch, keeps its own in TECHNIQUES_GEMINI.md,
 so the two ways of working can be compared. Results that came from Gemini or the peer branches are marked as theirs.)

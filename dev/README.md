@@ -28,7 +28,7 @@ and the traps that repeat across ports, are in [`CLAUDE.md`](../CLAUDE.md).
 ## Fast AF3 Hopper builds
 
 Check existing runtime switches first and skip compilation whenever a binary already exposes the dial you need.
-For AF3 Hopper (`opus-55-opt-h100`) iteration, see [`dev/opus/build/README.md`](opus/build/README.md):
+For AF3 Hopper (`warp-hopper`) iteration, see [`dev/opus/build/README.md`](opus/build/README.md):
 
 - Keep a complete base split (`$work/base`) and validate launchers with `dev/opus/build/check-launchers.py`.
 - For focused kernel edits on covered dispatchers, preview and relink with `dev/opus/build/warp-quick.py --relink "$work/base" --list` then `--focus <specialization>` (and confirm the variant ran in `cf-af3-dispatch.json`).

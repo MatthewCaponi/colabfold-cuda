@@ -212,9 +212,9 @@ def fmt_scores(ent: dict, prev8: float | None, prev16: float | None, toma: dict 
     return " · ".join(parts)
 
 
-HEADER = """# `opus-55-opt-h100` — Master Chronological Commit & Technique Log
+HEADER = """# `warp-hopper` — Master Chronological Commit & Technique Log
 
-> **Single consolidated, continuously maintained log** for branch `opus-55-opt-h100` (H100 80GB SXM, `sm_90a`, CUDA 13.0).
+> **Single consolidated, continuously maintained log** for branch `warp-hopper` (H100 80GB SXM, `sm_90a`, CUDA 13.0).
 > - **Extracted** all detailed per-commit PTX/SASS/WGMMA/kernel entries from [TECHNIQUES_GEMINI.md](TECHNIQUES_GEMINI.md).
 > - **Restored** every missed scored commit (`P01..P31`, `C1..C45`, `C64`, `C130..C218`, `C221..C233`, `C237..C272`, `C277..C342`) in full technical detail from `git log` + `colabfold-agents/progress/af3-ob0-speedup-{best,toma}.csv`.
 > - **Chronological order (oldest → newest):** new commits continue cleanly **at the bottom** (`C343`, `C344`, ...).

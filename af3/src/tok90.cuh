@@ -111,6 +111,14 @@ inline LF_TLS bool TOK90_G8_RAN = false;
 inline LF_TLS const uint8_t* TOK90_Q8 = nullptr;
 inline LF_TLS bool TOK90_Q8_RAN = false;
 inline int tokDeviceSms();
+// (fable: the five-sample one-wave token-attention forms extend from 1,408 (22 tiles) to 1,536 (24 tiles) via the general
+//  three-query-tile form; 16-bit packed Q/gate stays <= 22 tiles (diffusion.cuh). Under --approx=2 only: plain modes and
+//  --approx=1 keep 1,408 and their bytes (the level is asked on every call, never cached). AF3_TOK_MAXN=1408 restores the old
+//  cap; 25 tiles and more need a second wave and are not measured, so the dial stops at 1,536.)
+inline int tokMaxN() {
+  static const int v = getenv("AF3_TOK_MAXN") ? std::min(1536, std::max(1408, atoi(getenv("AF3_TOK_MAXN")))) : 1536;
+  return lfmath::allowApprox2() ? v : 1408;
+}
 inline int tok5s3qGenEnv() { static const int v = getenv("AF3_TOK_5S3Q_GEN") ? atoi(getenv("AF3_TOK_5S3Q_GEN")) : 1; return v; }
 inline bool tok5s3qB8G8Env() { static const bool v = !(getenv("AF3_TOK_5S3Q_B8G8") && !atoi(getenv("AF3_TOK_5S3Q_B8G8"))); return v; }
 inline bool tok5s3qLw32Env() { static const bool v = !(getenv("AF3_TOK_5S3Q_LW32") && !atoi(getenv("AF3_TOK_5S3Q_LW32"))); return v; }
@@ -125,11 +133,11 @@ inline bool tokB8Takes(int n, int heads) {
   return false;
 #else
   if (heads == 16 && n >= 193 && n <= 208 && tokR4E8On() && tokDeviceSms() >= 128) return true;
-  if (heads != 16 || n < 385 || n > 1408) return false;
+  if (heads != 16 || n < 385 || n > tokMaxN()) return false;
   const int qt = (n + BQ - 1) / BQ, last = n - (qt - 1) * BQ;
   if ((n <= 400) || qt == 10 || qt == 13 || qt == 16 || qt == 19 || qt == 22) return true;
   if (tok5s3qGenEnv() > 0 && tok5s3qB8G8Env() && tok5s3qEnv() > 0 && tokDeviceSms() >= 128 &&
-      (qt == 11 || qt == 12 || qt == 14 || qt == 15 || qt == 17 || qt == 18 || qt == 20 || qt == 21)) {
+      (qt == 11 || qt == 12 || qt == 14 || qt == 15 || qt == 17 || qt == 18 || qt == 20 || qt == 21 || qt >= 23)) {
     if (qt <= 15) return tok5s3qW4Env() > 0;
     return tok5s3qLw32Env() || !(last > 16 && last <= 32);
   }
@@ -142,13 +150,13 @@ inline bool tok16B8Takes(int n, int heads) {
   (void)n; (void)heads;
   return false;
 #else
-  if (!tok16B8Env() || heads != 16 || n < 385 || n > 1408 || tokDeviceSms() < 128) return false;
+  if (!tok16B8Env() || heads != 16 || n < 385 || n > tokMaxN() || tokDeviceSms() < 128) return false;
   if (n <= 400) return true;
   const int qt = (n + BQ - 1) / BQ;
   if (qt == 10) return !(getenv("AF3_TOK_7WG_600") && !atoi(getenv("AF3_TOK_7WG_600")));
   if (qt >= 11 && qt <= 16) return true;
   if (qt == 19) return tokDeviceSms() >= 132;
-  if (qt >= 20 && qt <= 22) return true;
+  if (qt >= 20) return true;   // (to tokMaxN() above: 22 tiles, 24 under --approx=2)
   return false;
 #endif
 }
@@ -778,7 +786,7 @@ inline bool tokV256Eligible(int n, int heads, size_t rows) {
 #else
   if (!hopperKernels() || !tokS192On()) return false;
   const int sms = tokDeviceSms();
-  if (tokUse2x2(n, heads, rows, sms) && n <= 1408)
+  if (tokUse2x2(n, heads, rows, sms) && n <= tokMaxN())
     return tokPvHaccEnv() && tok192aEnv() && tok2x2PipeEnv() >= 1;
   if (tokUseR4_200(n, heads, rows, sms) || tokUseR3_400(n, heads, rows, sms))
     return tokS192ShortOn() && (!tokR4LongTail(n) || (tokR4FullS192Env() && lfmath::allowApprox2()));   // (#824: see tokR4FullEnv)
@@ -832,7 +840,7 @@ inline bool vt8Takes(int n, int samples, int heads) {
   (void)n; (void)samples; (void)heads;
   return false;
 #else
-  if (samples != 5 || heads != 16 || n > 1408) return false;
+  if (samples != 5 || heads != 16 || n > tokMaxN()) return false;
   if (!hopperKernels() || !tokS192On()) return false;
   const int sms = tokDeviceSms();
   if (sms < 114) return false;
@@ -854,17 +862,18 @@ inline bool g8Takes(int n, int samples, int heads) {
   return false;
 #else
   if (!tokG8Env() || !tokH2EpiOn() || !vt8Takes(n, samples, heads)) return false;
-  if (samples != 5 || heads != 16 || n < 577 || n > 1408) return false;
+  if (samples != 5 || heads != 16 || n < 577 || n > tokMaxN()) return false;
   const int sms = tokDeviceSms();
   const int QT = (n + BQ - 1) / BQ, last = n - (QT - 1) * BQ;
   if (QT == 10 && sms >= 128 && tok7wg600Env() && vt8_7wgOn()) return true;
   if (tok469Env() > 0 && tok5s3qEnv() > 0 && QT == 19 && sms >= 132) return true;
   const bool genB8G8 = tok5s3qGenEnv() > 0 && tok5s3qB8G8Env();
   const bool qtGenW4 = genB8G8 && tok5s3qW4Env() > 0 && (QT == 11 || QT == 12 || QT == 14 || QT == 15);
-  const bool qtGen3q = genB8G8 && (QT == 17 || QT == 18 || QT == 20 || QT == 21);
+  const bool qtGen3q = genB8G8 && (QT == 17 || QT == 18 || QT == 20 || QT == 21 || QT >= 23);
   const bool qt5s3q = (QT == 22 || QT == 16) || (tok5s3q800Env() > 0 && QT == 13) || qtGenW4 || qtGen3q;
   const bool useW4 = (tok5s3qW4Env() > 0 && (QT == 16 || (tok5s3q800Env() > 0 && QT == 13))) || qtGenW4;
-  if (tok5s3qEnv() > 0 && qt5s3q && sms >= 128 && !(!useW4 && last > 16 && last <= 32)) return true;
+  static const bool tokG8Lw32 = !(getenv("AF3_TOK_G8_LW32") && !atoi(getenv("AF3_TOK_G8_LW32")));
+  if (tok5s3qEnv() > 0 && qt5s3q && sms >= 128 && ((tokG8Lw32 && tok5s3qLw32Env() && tokB8Takes(n, heads)) || !(!useW4 && last > 16 && last <= 32))) return true;
   return false;
 #endif
 }
@@ -8520,6 +8529,195 @@ __global__ void __launch_bounds__(32) tok90_spMaskK(const __grid_constant__ VtPa
 #endif
 }
 
+// 8-warp (256-thr, 1 warp/row, STACK:128->0) replacement for tok90_spMaskK (AF3_TOK_SPMASK_OPT=0|1|3).
+// OPT=1: exact original FP32 dot/exp2/sumE/tMass order (3.1-3.2x faster, REG:38 STACK:0).
+// OPT=3: 4x8 lane-parallel c keys (3 shuffles vs 20; 3.7-4.1x faster, REG:32 STACK:0).
+template <int OPT>
+__global__ void __launch_bounds__(256) tok90_spMaskOptK(const __grid_constant__ VtParams p, int forceLast) {
+#if LF_FL90
+  static_assert(OPT == 1 || OPT == 3, "tok90_spMaskOptK OPT");
+  extern __shared__ float smemF[];
+  float* sNorm = smemF;                                // 8 * 32 floats = 1024 B
+  float* tMass = smemF + 256;                          // 32 floats     =  128 B
+  int*   sBad  = reinterpret_cast<int*>(smemF + 288);  // 8 ints        =   32 B (total 1184 B <= 2048 B)
+  const int tid = threadIdx.x;
+  const int warp = tid >> 5;
+  const int lane = tid & 31;
+  const int n = p.n;
+  const int tiles = (n + BK - 1) / BK;
+  const int item = (int)blockIdx.x;
+  if (tiles > 32) {
+    if (tid == 0) reinterpret_cast<uint32_t*>(p.out)[item] = ~0u;
+    return;
+  }
+  const int h0 = item / tiles, qt = item - h0 * tiles;
+  const half* bH = p.qkvg + (size_t)h0 * (size_t)n * (size_t)p.perH;
+  const uint8_t* qk8 = reinterpret_cast<const uint8_t*>(p.qBias);
+  auto decE4x2 = [](uint16_t p2) __attribute__((always_inline)) -> float2 {
+    uint32_t h2;
+    asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(h2) : "h"(p2));
+    return __half22float2(asH2(h2));
+  };
+  const int rBeg = qt * BQ, rEnd = (rBeg + BQ < n) ? (rBeg + BQ) : n;
+  const int rStart = (rBeg + 4 < rEnd) ? (rBeg + 4) : ((rBeg + rEnd) >> 1);
+  const int nRows = (rEnd > rStart) ? ((rEnd - rStart + 7) >> 3) : 0;
+  const int r = rStart + warp * 8;
+  if (warp < nRows) {
+    const half* rp = bH + (size_t)r * (size_t)p.perH;
+    float myTmx = -1e30f;
+    int badRow = 0;
+    if constexpr (OPT == 3) {
+      const int sg = lane >> 3;
+      const int sl = lane & 7;
+      float q0 = 0.f, q1 = 0.f, q2 = 0.f, q3 = 0.f, q4 = 0.f, q5 = 0.f;
+      if (qk8) {
+        const uint8_t* qBase = qk8 + (size_t)r * 2048u + (size_t)h0 * 64u + (size_t)sl * 6u;
+        float2 f0 = decE4x2(*reinterpret_cast<const uint16_t*>(qBase));
+        float2 f1 = decE4x2(*reinterpret_cast<const uint16_t*>(qBase + 2u));
+        float2 f2 = decE4x2(*reinterpret_cast<const uint16_t*>(qBase + 4u));
+        q0 = f0.x; q1 = f0.y; q2 = f1.x; q3 = f1.y; q4 = f2.x; q5 = f2.y;
+      }
+      for (int t = 0; t < tiles; ++t) {
+        const int cBeg = t * BK, cEnd = (cBeg + BK < n) ? (cBeg + BK) : n;
+        const int cStart = (cBeg + 8 < cEnd) ? (cBeg + 8) : ((cBeg + cEnd) >> 1);
+        const int c = cStart + sg * 16;
+        float dot = 0.f;
+        float bv = 0.f;
+        const bool okC = (c < cEnd);
+        if (okC) {
+          if (qk8) {
+            const uint8_t* kBase = qk8 + (size_t)c * 2048u + 1024u + (size_t)h0 * 64u + (size_t)sl * 6u;
+            float2 k0 = decE4x2(*reinterpret_cast<const uint16_t*>(kBase));
+            float2 k1 = decE4x2(*reinterpret_cast<const uint16_t*>(kBase + 2u));
+            float2 k2 = decE4x2(*reinterpret_cast<const uint16_t*>(kBase + 4u));
+            dot = ((q0 * k0.x + q1 * k0.y) + (q2 * k1.x + q3 * k1.y)) + (q4 * k2.x + q5 * k2.y);
+          }
+          bv = __half2float(rp[c]);
+        }
+        dot += __shfl_xor_sync(~0u, dot, 4);
+        dot += __shfl_xor_sync(~0u, dot, 2);
+        dot += __shfl_xor_sync(~0u, dot, 1);
+        float tmx = -1e30f;
+        if (okC) {
+          const float logit = dot + bv;
+          tmx = (!isfinite(logit)) ? NAN : logit;
+        }
+        float o1 = __shfl_xor_sync(~0u, tmx, 8);
+        tmx = (!isfinite(tmx) || !isfinite(o1)) ? NAN : (o1 > tmx ? o1 : tmx);
+        float o2 = __shfl_xor_sync(~0u, tmx, 16);
+        tmx = (!isfinite(tmx) || !isfinite(o2)) ? NAN : (o2 > tmx ? o2 : tmx);
+        if (lane == t) myTmx = tmx;
+      }
+    } else {
+      float q0 = 0.f, q1 = 0.f;
+      if (qk8 && lane < 24) {
+        const uint16_t qp = *reinterpret_cast<const uint16_t*>(qk8 + (size_t)r * 2048u + (size_t)h0 * 64u + (size_t)lane * 2u);
+        float2 qf = decE4x2(qp);
+        q0 = qf.x; q1 = qf.y;
+      }
+      for (int t = 0; t < tiles; ++t) {
+        const int cBeg = t * BK, cEnd = (cBeg + BK < n) ? (cBeg + BK) : n;
+        const int cStart = (cBeg + 8 < cEnd) ? (cBeg + 8) : ((cBeg + cEnd) >> 1);
+        float tmx = -1e30f;
+        for (int c = cStart; c < cEnd; c += 16) {
+          float dot = 0.f;
+          if (qk8 && lane < 24) {
+            const uint16_t kp = *reinterpret_cast<const uint16_t*>(qk8 + (size_t)c * 2048u + 1024u + (size_t)h0 * 64u + (size_t)lane * 2u);
+            float2 kf = decE4x2(kp);
+            dot = q0 * kf.x + q1 * kf.y;
+          }
+          for (int off = 16; off > 0; off >>= 1) dot += __shfl_xor_sync(~0u, dot, off);
+          const float logit = dot + __half2float(rp[c]);
+          if (!isfinite(logit)) { tmx = NAN; }
+          else if (logit > tmx) { tmx = logit; }
+        }
+        if (lane == t) myTmx = tmx;
+      }
+    }
+    float rmx = (lane < tiles) ? myTmx : -1e30f;
+    for (int off = 16; off > 0; off >>= 1) {
+      const float o = __shfl_xor_sync(~0u, rmx, off);
+      rmx = (!isfinite(rmx) || !isfinite(o)) ? NAN : (o > rmx ? o : rmx);
+    }
+    if (!isfinite(rmx)) {
+      badRow = 1;
+      sNorm[warp * 32 + lane] = 0.f;
+    } else {
+      const float myE = (lane < tiles) ? exp2f(fmaxf(myTmx - rmx, -30.f)) : 0.f;
+      float sumE = 0.f;
+      for (int t = 0; t < tiles; ++t) {
+        const float et = __shfl_sync(~0u, myE, t);
+        if (lane == 0) sumE += et;
+      }
+      const float inv = __shfl_sync(~0u, (sumE > 0.f) ? (1.f / sumE) : 0.f, 0);
+      sNorm[warp * 32 + lane] = (lane < tiles) ? (myE * inv) : 0.f;
+    }
+    if (lane == 0) sBad[warp] = badRow;
+  }
+  __syncthreads();
+  if (warp == 0) {
+    bool anyBad = false;
+    for (int w = 0; w < nRows; ++w) if (sBad[w]) anyBad = true;
+    if (anyBad) {
+      if (lane == 0) tMass[0] = NAN;
+    } else if (lane < tiles) {
+      float tm = 0.f;
+      for (int w = 0; w < nRows; ++w) tm += sNorm[w * 32 + lane];
+      tMass[lane] = tm;
+    } else {
+      tMass[lane] = 0.f;
+    }
+    __syncwarp();
+    if (lane == 0) {
+      if (!isfinite(tMass[0])) {
+        reinterpret_cast<uint32_t*>(p.out)[item] = (tiles >= 32) ? ~0u : ((1u << tiles) - 1u);
+        return;
+      }
+      const float massThr = p.scale;
+      const int diagR = p.c6;
+      const int minK = p.rem;
+      float totalM = 0.f;
+      for (int t = 0; t < tiles; ++t) totalM += tMass[t];
+      uint32_t mask = 0u;
+      float keptM = 0.f;
+      int keptN = 0;
+      if (forceLast) {
+        mask = (1u << (tiles - 1));
+        keptM = tMass[tiles - 1];
+        keptN = 1;
+        for (int t = 0; t < tiles - 1; ++t) {
+          const int d = (t >= qt) ? (t - qt) : (qt - t);
+          if (d <= diagR) { mask |= (1u << t); keptM += tMass[t]; ++keptN; }
+        }
+      } else {
+        if (diagR >= 0) {
+          for (int dt = -diagR; dt <= diagR; ++dt) {
+            const int t = qt + dt;
+            if (t >= 0 && t < tiles) mask |= (1u << t);
+          }
+        }
+        for (int t = 0; t < tiles; ++t) if (mask & (1u << t)) { keptM += tMass[t]; ++keptN; }
+      }
+      const float targetM = massThr * totalM;
+      while ((keptM < targetM || keptN < minK) && keptN < tiles) {
+        int bestT = -1; float bestV = -1.f;
+        for (int t = 0; t < tiles; ++t) {
+          if (!(mask & (1u << t)) && tMass[t] > bestV) { bestV = tMass[t]; bestT = t; }
+        }
+        if (bestT < 0) break;
+        mask |= (1u << bestT);
+        keptM += bestV;
+        ++keptN;
+      }
+      if (!mask) mask = 1u;
+      reinterpret_cast<uint32_t*>(p.out)[item] = mask;
+    }
+  }
+#else
+  (void)p; (void)forceLast;
+#endif
+}
+
 template <bool E8, int LAST_W, bool QK8 = false, bool PV8_E5 = false, bool TOK_SP = false>
 __global__ void __launch_bounds__(Lay7WgVT::THREADS, 1) tok90_7wg600_pv8tK(const __grid_constant__ VtParams p) {
 #if LF_FL90
@@ -12665,15 +12863,13 @@ __global__ void __launch_bounds__(Lay6Wg2qVT::THREADS, 1) tok90_6wg2q_pv8tK(cons
 
 // (claude, #1351) Key-tile skipping in the token attention widens bonds 3-5x when it runs in the fine-noise steps. AF3_TOK_SP_LATE: 0 (default)
 // = high-noise steps only (the same "late" as the f16 y of AF3_DIFF_Y8_LBLK: from the Q / K window on, or below 8.2 A), 1 = every step.
-// Default AF3_TOK_SP=1 in approx=2 sparse mode (AF3_FL_SP_MODE != 0), 0 in dense (AF3_FL_SP_MODE=0) or lower approx levels.
-// AF3_TOK_SP_DIAG: default 1 = the query tile's own key tile and its two neighbours are always kept (claude, 12-30: without it 8x5v lost .04
-// DockQ on every seed and 8v52 .04; with it 23 kit jobs are level with full attention). -1 = by mass only, as C364..C368.
+// Default AF3_TOK_SP=0 (off; set AF3_TOK_SP=1 to opt in): Claude/Fable 12-30 audit found AF3_TOK_SP=1 doubled inter-chain < 3 A CA/P overlaps.
+// AF3_TOK_SP_DIAG: default 1 = the query tile's own key tile and its two neighbours are always kept; -1 = by mass only, as C364..C368.
 inline int tokSpEnvVal() {
+  if (!lfmath::allowSpatt()) return 0;     // (--spatt: no key-tile selection without the flag, whatever AF3_TOK_SP says)
   static const int explicitVal = getenv("AF3_TOK_SP") ? atoi(getenv("AF3_TOK_SP")) : -1;
   if (explicitVal >= 0) return explicitVal;
-  if (!lfmath::allowApprox2()) return 0;
-  static const int spMode = getenv("AF3_FL_SP_MODE") ? atoi(getenv("AF3_FL_SP_MODE")) : 2;
-  return spMode != 0 ? 1 : 0;
+  return 0;
 }
 inline bool tokSpStepOn() {
   // Unconditional whole-job veto under --toma so merged/full steps never share stale masks (ChatGPT).
@@ -12709,7 +12905,7 @@ inline void run2x2(const half* qkvg, const half* bias, int stride, half* out, in
 #ifdef LF_EF2_BUILD
   const bool usePvHacc = false;
 #else
-  const bool usePvHacc = tokPvHaccEnv() && n <= 1408 && !fl90::PV_HACC_OFF && !fl90::PV_HACC_HOLD;
+  const bool usePvHacc = tokPvHaccEnv() && n <= tokMaxN() && !fl90::PV_HACC_OFF && !fl90::PV_HACC_HOLD;
 #endif
   if (usePvHacc) fl90::PV_HACC_USED = true;
 #ifdef LF_EF2_BUILD
@@ -12811,7 +13007,7 @@ inline void run2x2(const half* qkvg, const half* bias, int stride, half* out, in
                 mp.scale = tokSpTau7v;
                 mp.c6 = tokSpDiag7v;
                 mp.rem = tokSpMinK7v;
-                tok90_spMaskK<<<dim3((unsigned)(heads * QT)), dim3(32), 2048, STREAM>>>(mp, 0);
+                { static const int spmOpt = getenv("AF3_TOK_SPMASK_OPT") ? atoi(getenv("AF3_TOK_SPMASK_OPT")) : 3; if (spmOpt == 1) tok90_spMaskOptK<1><<<dim3((unsigned)(heads * QT)), dim3(256), 2048, STREAM>>>(mp, 0); else if (spmOpt == 3) tok90_spMaskOptK<3><<<dim3((unsigned)(heads * QT)), dim3(256), 2048, STREAM>>>(mp, 0); else tok90_spMaskK<<<dim3((unsigned)(heads * QT)), dim3(32), 2048, STREAM>>>(mp, 0); }
                 builtMask = true;
               }
               pv.qkvg = reinterpret_cast<const half*>(mask);
@@ -12895,7 +13091,7 @@ inline void run2x2(const half* qkvg, const half* bias, int stride, half* out, in
                 mp.scale = tokSpTau62;
                 mp.c6 = tokSpDiag62;
                 mp.rem = tokSpMinK62;
-                tok90_spMaskK<<<dim3((unsigned)(heads * QT)), dim3(32), 2048, STREAM>>>(mp, 0);
+                { static const int spmOpt = getenv("AF3_TOK_SPMASK_OPT") ? atoi(getenv("AF3_TOK_SPMASK_OPT")) : 3; if (spmOpt == 1) tok90_spMaskOptK<1><<<dim3((unsigned)(heads * QT)), dim3(256), 2048, STREAM>>>(mp, 0); else if (spmOpt == 3) tok90_spMaskOptK<3><<<dim3((unsigned)(heads * QT)), dim3(256), 2048, STREAM>>>(mp, 0); else tok90_spMaskK<<<dim3((unsigned)(heads * QT)), dim3(32), 2048, STREAM>>>(mp, 0); }
                 builtMask = true;
               }
               pv.qkvg = reinterpret_cast<const half*>(mask);
@@ -12934,7 +13130,7 @@ inline void run2x2(const half* qkvg, const half* bias, int stride, half* out, in
     }
     const int t5s3qGen = tok5s3qGenEnv();
     const bool qtGenW4 = t5s3qGen > 0 && t5s3qW4 > 0 && (QT == 11 || QT == 12 || QT == 14 || QT == 15);
-    const bool qtGen3q = t5s3qGen > 0 && (QT == 17 || QT == 18 || QT == 20 || QT == 21);
+    const bool qtGen3q = t5s3qGen > 0 && (QT == 17 || QT == 18 || QT == 20 || QT == 21 || QT >= 23);
     const bool qt5s3q = (QT == 22 || QT == 16) || (t5s3q800 > 0 && QT == 13) || qtGenW4 || qtGen3q;
     const bool useW4 = (t5s3qW4 > 0 && (QT == 16 || (t5s3q800 > 0 && QT == 13))) || qtGenW4;
     const bool lw32Veto = (pv.e8 > 0.f && !useW4 && last > 16 && last <= 32) && !(tok5s3qLw32Env() && useQk8 && canB8);
@@ -12989,7 +13185,7 @@ inline void run2x2(const half* qkvg, const half* bias, int stride, half* out, in
                 pm.scale = tokSpTau;
                 pm.c6 = tokSpDiag;
                 pm.rem = tokSpMinK;
-                tok90_spMaskK<<<dim3((unsigned)(heads * QT)), dim3(32), 2048, STREAM>>>(pm, 1);
+                { static const int spmOpt = getenv("AF3_TOK_SPMASK_OPT") ? atoi(getenv("AF3_TOK_SPMASK_OPT")) : 3; if (spmOpt == 1) tok90_spMaskOptK<1><<<dim3((unsigned)(heads * QT)), dim3(256), 2048, STREAM>>>(pm, 1); else if (spmOpt == 3) tok90_spMaskOptK<3><<<dim3((unsigned)(heads * QT)), dim3(256), 2048, STREAM>>>(pm, 1); else tok90_spMaskK<<<dim3((unsigned)(heads * QT)), dim3(32), 2048, STREAM>>>(pm, 1); }
                 builtMask = true;
               }
               pv.qkvg = reinterpret_cast<const half*>(mask);
@@ -13322,7 +13518,7 @@ inline void run2x2(const half* qkvg, const half* bias, int stride, half* out, in
     return;
   }
   static const bool tok5s3q16Gen = !(getenv("AF3_TOK_5S3Q16_GEN") && !atoi(getenv("AF3_TOK_5S3Q16_GEN")));
-  if (tok5s3q16Env > 0 && rows == 5 && heads == 16 && QT >= 20 && QT <= 22 && (last > 48 || tok5s3q16Gen) && sms >= 128 && usePvHacc && tokApMode == 2 && p.e8 == 0.f) {
+  if (tok5s3q16Env > 0 && rows == 5 && heads == 16 && QT >= 20 && n <= tokMaxN() && (last > 48 || tok5s3q16Gen) && sms >= 128 && usePvHacc && tokApMode == 2 && p.e8 == 0.f) {
     const int nPair = (3 - (QT % 3)) % 3, perH = (QT - 2 * nPair) / 3 + nPair;
     p.items = heads * perH;
     p.mq32 = tokMap3(CU_TENSOR_MAP_DATA_TYPE_FLOAT16, qkvg, dims, strides, { 48, 64, 5 }, CU_TENSOR_MAP_SWIZZLE_128B, tokKvL2p(n));

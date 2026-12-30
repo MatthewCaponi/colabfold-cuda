@@ -214,6 +214,7 @@ inline void processSettings(int& argc, char** argv) {
 namespace lfmath {
 inline LF_TLS int APPROX_MODE = -1;
 inline LF_TLS bool TOMA_OPT = false;   // (--toma: explicit opt-in for token/atom/confidence merging; requires --approx >= 2)
+inline LF_TLS bool SPATT_OPT = false;  // (--spatt: explicit opt-in for approximate sparse attention; requires --approx >= 2)
 inline bool approxManaged() { return APPROX_MODE >= 0; }
 inline int approxLevel() { return APPROX_MODE > 0 ? APPROX_MODE : 0; }
 inline bool allowApprox() { return APPROX_MODE > 0; }
@@ -222,6 +223,12 @@ inline bool allowReducedWork() { return APPROX_MODE >= 3; }
 inline void setToma(bool on) { TOMA_OPT = on; }
 inline bool tomaRequested() { return TOMA_OPT; }
 inline bool allowToma() { return APPROX_MODE >= 2 && TOMA_OPT; }
+// (--spatt: every approximate key-tile selection - Pairformer / MSA pair stack / confidence triangle attention and the diffusion
+//  token selector - needs this permission. Without it those attentions are dense whatever the environment says: AF3_FL_SP_* and
+//  AF3_TOK_SP* can narrow or switch off what --spatt allows, never switch it on. Read per job (a server restores it), never cached.)
+inline void setSpatt(bool on) { SPATT_OPT = on; }
+inline bool spattRequested() { return SPATT_OPT; }
+inline bool allowSpatt() { return APPROX_MODE >= 2 && SPATT_OPT; }
 // (#405 / #1114: fine-sigma diffusion band for steps ending below AF3_ATOM_LATE_SIGMA (default 0.08 A on levels[step]):
 //  native FP8 atom attention and atom FFN (AF3_ATOM_FFN_LATE1A=1 default; =0 keeps all-step e4m3) switch back to f16)
 inline LF_TLS bool DIFF_LATE_1A = false;
@@ -506,7 +513,10 @@ inline LF_TLS unsigned SPARSE_DENSE_CALLS = 0;
 inline LF_TLS int SPARSE_TRUNK_PASSES = 0;
 inline LF_TLS int SPARSE_TRUNK_TOTAL = 0;
 inline LF_TLS const char* SPARSE_TRUNK_REASON = "none";
-inline int spModeEnv() { static const int v = getenv("AF3_FL_SP_MODE") ? atoi(getenv("AF3_FL_SP_MODE")) : 2; return v; }
+// (spModeEnvRaw = the environment's choice of selector, for static dials that derive a default from it; spModeEnv = what this job may
+//  run: 0 without --spatt. Do not capture spModeEnv() in a static: a resident server's jobs differ in the flag.)
+inline int spModeEnvRaw() { static const int v = getenv("AF3_FL_SP_MODE") ? atoi(getenv("AF3_FL_SP_MODE")) : 2; return v; }
+inline int spModeEnv() { return lfmath::allowSpatt() ? spModeEnvRaw() : 0; }
 inline int spMinNEnv() { static const int v = getenv("AF3_FL_SP_MINN") ? atoi(getenv("AF3_FL_SP_MINN")) : 769; return v; }
 inline int sp16_600Env() { static const int v = getenv("AF3_FL_SP_16_600") ? atoi(getenv("AF3_FL_SP_16_600")) : 1; return v; }
 inline bool sp16_600LenOk(int n) { return n >= 577 && n <= 768 && ((n - 1) % 64) < 48; }

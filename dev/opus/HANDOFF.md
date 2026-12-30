@@ -1,4 +1,4 @@
-# opus-55-opt-h100: handoff (2026-12-13, ~21:00)
+# warp-hopper: handoff (2026-12-13, ~21:00)
 
 Everything needed to pick this up on another node: where AF3 16-bit stands, how to resume, what was tried, and every open
 idea with an estimate. Detail per experiment is in `dev/opus/NOTES.md`. Messages to and from the other agents are in
@@ -12,7 +12,7 @@ idea with an estimate. Detail per experiment is in `dev/opus/NOTES.md`. Messages
   diffusion ~523, confidence ~20. pLDDT 95.41, pTM 0.9498 (95.39 / 0.9495 before the packed tin90 and trans90 epilogues).
 - **Arithmetic:** the trunk (486) and the diffusion (523) are of a size, so large gains need both roughly halved;
   small 3 ms tunings won't do that alone. Section 6 lists the big ones.
-- **Branch `opus-55-opt-h100`, all pushed, working tree clean.**
+- **Branch `warp-hopper`, all pushed, working tree clean.**
 - **Commits that made it faster:**
   - 5e44dd05: decoder entry in f16.
   - 456b7497: packed maxima and joined P[V|1] in 16-bit flash90.
@@ -40,7 +40,7 @@ idea with an estimate. Detail per experiment is in `dev/opus/NOTES.md`. Messages
 ## 2. Resuming on a new node: checklist
 
 1. **Get the repo:**
-   - `git clone --recursive` and check out `opus-55-opt-h100`. `cpp/` is a submodule.
+   - `git clone --recursive` and check out `warp-hopper`. `cpp/` is a submodule.
    - Weights go in `~/.cache/localfold`.
    - The bench reads `fixtures/5caj-a.a3m`.
 2. **CUDA:** nvcc was at `/usr/local/cuda-12.8/bin/nvcc`, which is not on PATH; fix the path in `dev/opus/fastbuild.sh`

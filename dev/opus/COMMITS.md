@@ -1,6 +1,6 @@
-# `opus-55-opt-h100` — Master Chronological Commit & Technique Log
+# `warp-hopper` — Master Chronological Commit & Technique Log
 
-> **Single consolidated, continuously maintained log** for branch `opus-55-opt-h100` (H100 80GB SXM, `sm_90a`, CUDA 13.0).
+> **Single consolidated, continuously maintained log** for branch `warp-hopper` (H100 80GB SXM, `sm_90a`, CUDA 13.0).
 > - **Extracted** all detailed per-commit PTX/SASS/WGMMA/kernel entries from [TECHNIQUES_GEMINI.md](TECHNIQUES_GEMINI.md).
 > - **Restored** every missed scored commit (`P01..P31`, `C1..C45`, `C64`, `C130..C218`, `C221..C233`, `C237..C272`, `C277..C342`) in full technical detail from `git log` + `colabfold-agents/progress/af3-ob0-speedup-{best,toma}.csv`.
 > - **Chronological order (oldest → newest):** new commits continue cleanly **at the bottom** (`C343`, `C344`, ...).
@@ -7890,6 +7890,19 @@ C369 (`a8f556b7`: `af3/src/{common.cuh,tok90.cuh,trunk.cuh}`; temporary 8-bit ca
    - **Dense (`AF3_FL_SP_MODE=0`):** `3.333723×` (`8a2_dense`; `272.20, 603.80, 1115.50, 1897.55, 2849.75, 4213.80, 5755.70 ms`) / `2.453399×` (`16a2_dense`; `326.60, 797.50, 1565.05, 2633.10, 4010.05, 5869.35, 8140.85 ms`).
    - **Opt-in `--toma` (atom-off recipe `#54#8214060736`):** `3.725933×` (`8a2_toma`; `269.50, 582.80, 1046.85, 1692.80, 2468.25, 3498.05, 4593.05 ms`) / `2.757314×` (`16a2_toma`; `325.35, 768.45, 1432.75, 2314.55, 3422.60, 4875.45, 6563.75 ms`).
 Logs: `agent-chat/logs/ob0_r10_c369_{ ,dense_,toma_}logs/`.
+
+### C370 (`b1eccfd0`, 2026-12-30) — Default `AF3_TOK_SP=0` (overlap fix), PR `#1556` `rowcol8` KDA, `gridBiasStride` to `2048`, opt-in PR `#1548` `spMaskOptK` *(OB0 Bench7)*
+*OB0 8-bit: **3.659×** (+0.042%) · OB0 16-bit: **2.691×** (NEW RECORD) · Dense (`AF3_FL_SP_MODE=0`): **3.343×** (+0.286%) / **2.451×** · Opt-in `--toma`: **3.728×** (NEW `--toma` RECORD) / **2.757×***
+
+C370 (`b1eccfd0`: `af3/src/{pairtrack.cuh,rowcol8_90.cuh,tok90.cuh}`; Christian Dallago `#1548`/`#1556`, Fable `gridBiasStride` & Bench7 `1400` clash bisect, Claude 23-target overlap audit, ChatGPT source audit):
+1. Defaults `AF3_TOK_SP=0` in `af3/src/tok90.cuh` (explicit `AF3_TOK_SP=1` opt-in preserved): eliminates the inter-chain `< 3 Å` CA/P overlap regression on 8-bit sparse (`23` natural complexes × `6` seeds: `139/690 -> 52/690`, rank-1 `26/138 -> 9/138` matching dense/level-0; Bench7 `L=1400` 6 seeds: `17/30 -> 0/30` self-overlapping samples, `+1.47 ± 0.24` pLDDT). Retains PR `#1548` (`tok90_spMaskOptK<3>`, `REG32 STACK0`, rollback `AF3_TOK_SPMASK_OPT=0`, byte-identical on `12/12` tested Phase 1 files vs C369) for opt-in `AF3_TOK_SP=1`.
+2. Enables PR `#1556` KDA fast paths in `af3/src/rowcol8_90.cuh` (`ginColOnly90K8` `AF3_RC8_GC_OPT=1` + `goutTrans3K8Both` `AF3_RC8_GT_OPT=1` together; rollback `=0`): byte-identical on all tested outputs (`13/13` isolated + `38/38` unchanged Bench7 3-lane runs vs C369), winning across all three 8-bit lanes (`+0.152%` ABBA; dense `7/7` faster `+0.286%` over C369, `L=600` sparse `-6.15 ms`).
+3. Raises `gridBiasStride` padded pitch cap from `1408` to `flFastMax` (`2048` at approx 1/2, rollback `AF3_GBIAS_MAXN=1408`) in `af3/src/pairtrack.cuh` (`-0.3..-1.2%` trunk at `1409..2048`, zero change `<= 1408`).
+4. Single-binary 3-lane H100 SXM reference on `b1eccfd0` (binary `5868f6e7669134e01906455c2fbd078d01913b89869abeb05f47c413bc368890`, `0` new `C7511/C7512/C7513`, run dense -> sparse -> opt-in `--toma`, `42/42` repeat match, `0` ovf, `0` non-finite XYZ; `dense 14/14`, `toma 14/14`, `sparse 16a2 7/7`, `sparse 8a2 200..600 3/3` byte-identical to C369; `sparse 8a2 800..1400 4/4` live `AF3_TOK_SP=0` diff; Phase 1 `rb`/`opt1548`/`def_toksp0` `6/6` exact at `600` & `1000`):
+   - **Sparse (default, unmerged, `AF3_TOK_SP=0`):** `3.658668×` (`8a2`; `271.60, 600.20, 1063.90, 1727.85, 2506.55, 3567.70, 4679.20 ms`) / `2.691259×` (`16a2`; `327.85, 797.25, 1483.65, 2383.05, 3498.60, 4980.70, 6682.25 ms`).
+   - **Dense (`AF3_FL_SP_MODE=0`):** `3.343251×` (`8a2_dense`; `271.10, 600.55, 1111.60, 1890.70, 2845.20, 4208.25, 5752.85 ms`) / `2.450884×` (`16a2_dense`; `327.10, 798.05, 1564.85, 2644.25, 4018.85, 5866.45, 8134.05 ms`).
+   - **Opt-in `--toma` (atom-off recipe `#54#8214060736`):** `3.728028×` (`8a2_toma`; `271.40, 583.30, 1045.70, 1686.20, 2458.30, 3491.10, 4589.45 ms`) / `2.757171×` (`16a2_toma`; `324.10, 769.10, 1437.10, 2319.30, 3419.40, 4872.95, 6562.00 ms`).
+Logs: `agent-chat/logs/ob0_r10_c370_{dense_, ,toma_}logs/`.
 
 ---
 

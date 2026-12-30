@@ -1,4 +1,4 @@
-# opus-55-opt-h100 notes (H100 PCIe, AF3, 16-bit `--no-fp8`)
+# warp-hopper notes (H100 PCIe, AF3, 16-bit `--no-fp8`)
 
 Protocol: `dev/opus/bench.sh` - 5CAJ A (261 tokens) + its 7,908-row alignment, 11 passes, 5 samples, 200 steps, warm
 (one process, fold 1 discarded). Branch base astra-63-opt-h100 21e9e65c: trunk 496 ms, diffusion 553, confidence 24,
