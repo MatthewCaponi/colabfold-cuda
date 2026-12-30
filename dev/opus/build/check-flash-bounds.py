@@ -122,8 +122,8 @@ def cases(q, base, route):
     if route == "flash16" and "bool p8Writer" in launcher:
         for last in (16, 32, 48, 64):
             assert host.count(f"warp_stage_{name}<{last}>(p,sms,useRh,mode,hPair,p8Writer);") == 1
-        # Separate +2000 and +4000 launch sites must each get their own guarded setup.
-        assert launcher.count(" + 4000,") == 1 and launcher.count("++P8_SINGLE_DISPATCHES;") == 1
+        # Separate +2000 and +6000 launch sites must each get their own guarded setup.
+        assert launcher.count(" + 6000,") == 1 and launcher.count("++P8_SINGLE_DISPATCHES;") == 1
     guard = q["guarded_flash_host"]
     reject(guard, host.replace("auto kernel =", "auto kernel = other;\n  auto kernel =", 1), count)
     if "twoFz" in host:

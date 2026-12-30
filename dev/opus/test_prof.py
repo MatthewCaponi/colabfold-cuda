@@ -482,6 +482,16 @@ class ProfileTest(unittest.TestCase):
                     self.profile([(1, 2, "K"), (3, 4, "x"), tail], "--seq", "K", "1", devices=devices)
                 self.assertIn(message, err.exception.output)
 
+    def test_sequence_counts_only_final_marker_suffix(self):
+        # The marker sorts behind longer ties. The hidden outer row still
+        # covers the visible context, but the old crossing row is excluded.
+        rows = [(0, 100, "old"), (0, 1, "M"), (1, 2, "T"), (2, 3, "T"),
+                (10, 30, "outer"), (10, 16, "T"), (10, 11, "M"), (12, 14, "T"),
+                (14, 15, "m"), (15, 31, "T"), (32, 34, "T")]
+        out = self.profile(rows, "--last-from", "M", "--seq", "T", "2", nocase=True)
+        self.assertEqual(re.findall(r"\+\s*([0-9.]+)\s+(\w+)", out),
+                         [("0.0", "T"), ("0.0", "m"), ("1000.0", "T"), ("2000.0", "T")])
+
     def test_sequence_checks_sources_before_marker(self):
         rows = [(1, 10, "old"), (5, 7, "mark"), (6, 9, "target")]
         with self.assertRaises(subprocess.CalledProcessError) as err:
@@ -558,6 +568,115 @@ class ProfileTest(unittest.TestCase):
         out = self.profile(rows, "--seq", "left", "3", *window)
         self.assertEqual(re.findall(r"\+\s*([0-9.]+)\s+(\w+)", out),
                          [("2000.0", "left"), ("1000.0", "middle"), ("2000.0", "right")])
+
+
+class NameDiagnosticTest(unittest.TestCase):
+    SCRIPT = Path(__file__).with_name("prof.py")
+    MS = 1_000_000
+
+    def make_trace(self, rows, ids=(), column="demangledName integer", encoding="UTF-8"):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "trace.sqlite"
+        with sqlite3.connect(path) as db:
+            db.execute(f"pragma encoding = '{encoding}'")
+            db.execute("create table StringIds(id, value)")
+            db.executemany("insert into StringIds values (?, ?)",
+                           [(1, "flashGrid2R"), (2, "mark"), (3, "other"), *ids])
+            optional = f", {column}" if column else ""
+            db.execute("create table CUPTI_ACTIVITY_KIND_KERNEL("
+                       "start, end, shortName, gridX, gridY, gridZ, deviceId, globalPid" + optional + ")")
+            for start, stop, short, full in rows:
+                values = (start, stop, short, 22, 512, 1, 0, 7)
+                if column:
+                    values += full if isinstance(full, tuple) else (full,)
+                marks = ",".join("?" for _ in values)
+                db.execute(f"insert into CUPTI_ACTIVITY_KIND_KERNEL values ({marks})", values)
+        return path
+
+    def run_prof(self, trace, *args):
+        return subprocess.check_output([sys.executable, "-B", self.SCRIPT, trace, *args],
+                                       stderr=subprocess.STDOUT, text=True)
+
+    def diagnostic(self, trace, *args):
+        plain = self.run_prof(trace, *args)
+        annotated = self.run_prof(trace, *args, "--diagnose-names")
+        self.assertTrue(annotated.startswith(plain), annotated)
+        return plain, annotated[len(plain):]
+
+    def test_423_and_97_shared_name_and_grid(self):
+        a = "void flashGrid2R<32, 2, __half>"
+        b = "void flashGrid2R<16, 2, __half>"
+        rows = [(0, 0, 2, 13), (0, self.MS, 1, 12), (100 * self.MS, 100 * self.MS, 2, 13)]
+        for i in range(520):
+            rows.append(((100 + i) * self.MS, (101 + i) * self.MS, 1, 10 if i < 423 else 11))
+        # A collision below the displayed top row must stay out of the diagnostic.
+        rows.extend([(105 * self.MS, 105 * self.MS, 3, 12),
+                     (106 * self.MS, 106 * self.MS, 3, 13)])
+        trace = self.make_trace(rows, [(10, a), (11, b), (12, "previous_fold"), (13, "hidden")])
+        opts = ((), ("--last-from", "mark"),
+                ("--window-ns", str(100 * self.MS + 500_000), str(620 * self.MS - 250_000)))
+        for option in opts:
+            with self.subTest(option=option):
+                plain, diagnostic = self.diagnostic(trace, "1", *option)
+                self.assertRegex(plain, r"520 +[0-9.]+ us +flashGrid2R")
+                self.assertIn("ambiguous: flashGrid2R (520 launches, demangledName, same grid (22, 512, 1), 0 missing)",
+                              diagnostic)
+                self.assertNotIn("previous_fold", diagnostic)
+                self.assertNotIn("other", diagnostic)
+                expected = ("422.5", "96.8") if option and option[0] == "--window-ns" else ("423.0", "97.0")
+                self.assertRegex(diagnostic, rf"{re.escape(expected[0])} ms +423 +[0-9.]+ us +{re.escape(a)}")
+                self.assertRegex(diagnostic, rf"{re.escape(expected[1])} ms +97 +[0-9.]+ us +{re.escape(b)}")
+
+    def test_missing_ambiguous_ids_and_utf8(self):
+        trace = self.make_trace([(i, i + 1, 1, i + 10) for i in range(5)],
+                                [(10, "NameA"), (11, "namea"), (12, "duplicate-a"), (12, "duplicate-b")])
+        with sqlite3.connect(trace) as db:
+            db.execute("insert into StringIds values (13, cast(x'ff' as text))")
+        plain, diagnostic = self.diagnostic(trace)
+        self.assertRegex(plain, r"5 +[0-9.]+ us +flashGrid2R")
+        self.assertIn("3 missing", diagnostic)
+        self.assertIn("NameA", diagnostic)
+        self.assertIn("namea", diagnostic)
+        self.assertRegex(diagnostic, r"3 +[0-9.]+ us +<missing>")
+        self.assertNotIn("duplicate-", diagnostic)
+
+    def test_comparable_column_and_inline_names(self):
+        trace = self.make_trace([(0, 1, 1, (10, "name-a")), (1, 2, 1, (10, "name-b"))],
+                                [(10, "template")], "demangledName integer, mangledName text")
+        _, diagnostic = self.diagnostic(trace)
+        self.assertIn("2 launches, mangledName", diagnostic)
+        self.assertIn("name-a", diagnostic)
+        self.assertIn("name-b", diagnostic)
+
+    def test_utf16_full_names(self):
+        for encoding in ("UTF-16le", "UTF-16be"):
+            with self.subTest(encoding=encoding):
+                trace = self.make_trace([(0, 1, 1, 10), (1, 2, 1, 11)],
+                                        [(10, "foo<π>"), (11, "foo<λ>")], encoding=encoding)
+                _, diagnostic = self.diagnostic(trace)
+                self.assertIn("ambiguous: flashGrid2R (2 launches", diagnostic)
+                self.assertIn("foo<π>", diagnostic)
+                self.assertIn("foo<λ>", diagnostic)
+
+    def test_unknown_full_name_is_missing(self):
+        trace = self.make_trace([(0, 1, 1, 0), (1, 2, 1, 10), (2, 3, 1, 0), (3, 4, 1, 10)],
+                                [(0, "[Unknown]"), (10, "void flashGrid2R<32>")])
+        _, diagnostic = self.diagnostic(trace)
+        self.assertIn("unresolved: flashGrid2R (4 launches", diagnostic)
+        self.assertIn("2 missing", diagnostic)
+        self.assertIn("void flashGrid2R<32>", diagnostic)
+        self.assertIn("<missing>", diagnostic)
+        self.assertNotIn("[Unknown]", diagnostic)
+
+    def test_no_metadata_and_no_other_views(self):
+        trace = self.make_trace([(0, 1, 1, None), (1, 2, 1, None)], column="")
+        _, diagnostic = self.diagnostic(trace)
+        self.assertEqual(diagnostic, "name diagnostic: unavailable (no full-name columns)\n")
+        for option in (("--seq", "flashGrid2R"), ("--joint", "flashGrid2R", "other"), ("--check-order",)):
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                self.run_prof(trace, "--diagnose-names", *option)
+            self.assertIn("only applies to the summary table", failure.exception.output)
 
 
 if __name__ == "__main__":

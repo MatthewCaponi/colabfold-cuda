@@ -2740,6 +2740,14 @@ def flash_expand(files, route):
             + block(s, "inline bool flFrozen16(", "\n}")
             + block(s, "inline bool flFrozen8(", "\n}")
         )
+    if "flFrozen16No195(" in fun_chk:
+        require(
+            s.count("inline int sp16No195Env()") == 1
+            and s.count("inline bool flFrozen16No195(") == 1,
+            "Unknown NO195 helper definitions in flash90.cuh",
+        )
+        src += block(s, "inline int sp16No195Env()", "}")
+        src += block(s, "inline bool flFrozen16No195(", "\n}")
     if route in ("flash16", "flash16x2", "flash16x3"):
         src += flash_body_switches(s, STAGE_ROUTES[route][3][0])
     if route in ("flash16", "flash16x3") and "++BIAST16_LAUNCHES" in fun_chk:
