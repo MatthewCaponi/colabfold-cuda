@@ -2842,7 +2842,7 @@ def tok_sparse_helpers(s):
     return helpers
 
 
-def tok_sparse_state(c):
+def tok_sparse_state(c, gates):
     """Use the driver's flags and cleanup list, including the whole-job ToMA veto."""
     hooks = "std::vector<std::function<void()>> FORGET_HOOKS;"
     require(c.count("inline LF_TLS " + hooks) == 1, "Unexpected token cleanup hooks")
@@ -2852,10 +2852,18 @@ def tok_sparse_state(c):
         src += f"extern LF_TLS bool {flag};\n"
     veto = "inline bool allowToma() { return APPROX_MODE >= 2 && TOMA_OPT; }"
     require(c.count(veto) == 1, "Unexpected token ToMA gate")
-    return src + veto + "\n}\n"
+    src += veto + "\n"
+    if "lfmath::allowSpatt" in gates:
+        # A server can change permission between jobs. Only the driver owns this flag.
+        flag = "inline LF_TLS bool SPATT_OPT = false;"
+        gate = "inline bool allowSpatt() { return APPROX_MODE >= 2 && SPATT_OPT; }"
+        require(re.findall(r"(?m)^inline LF_TLS bool SPATT_OPT\b[^\n;]*;", c) == [flag], "Unexpected token SPATT_OPT state")
+        require(re.findall(r"(?m)^inline bool allowSpatt\(.*", c) == [gate], "Unexpected token --spatt gate")
+        src += "extern LF_TLS bool SPATT_OPT;\n" + gate + "\n"
+    return src + "}\n"
 
 
-def tok_sparse_decls(s, fun):
+def tok_sparse_decls(s, fun, helpers):
     # Mask kernels live in the matching split. Keep their bodies in its fingerprint.
     args = "(const __grid_constant__ VtParams p, int forceLast)"
     decl = "__global__ void __launch_bounds__(32) tok90_spMaskK" + args
@@ -2866,7 +2874,6 @@ def tok_sparse_decls(s, fun):
         require(s.count("\n" + opt + " {") == 1, "Unexpected optimized token mask signature")
         require(not re.search(r"\btok90_spMaskOptK(?!<[13]><<<)", fun), "Unsupported token mask variant")
         src += opt + ";\n"
-    helpers = tok_sparse_helpers(s)
     if not helpers:
         # The original #1548 branch keeps both gates inside the launcher.
         require("auto tokSpEnvVal = []() -> int {" in fun and "auto tokSpStepOn = []() -> bool {" in fun,
@@ -3063,7 +3070,8 @@ def tok_expand(files, short=False, vt=False, r4=False, full=False):
     main = not (short or vt or r4 or full)
     launcher = block(s, "inline void run2x2(", "\n}") if main else ""
     if "tok90_spMask" in launcher:
-        src += tok_sparse_state(c)
+        helpers = tok_sparse_helpers(s)
+        src += tok_sparse_state(c, helpers or launcher)
     src += s[s.index("namespace tk90 {") : s.index("inline LF_TLS bool TOK90_BIASPRE")]
     src += anchor
     if shift:
@@ -3252,7 +3260,7 @@ def tok_expand(files, short=False, vt=False, r4=False, full=False):
         src += block(s, "inline bool tok5s3qLw32Env(", "}").replace("inline bool tok5s3qLw32Env(", "static inline bool tok5s3qLw32Env(", 1)
     fun = launcher
     if "tok90_spMask" in fun:
-        src += tok_sparse_decls(s, fun)
+        src += tok_sparse_decls(s, fun, helpers)
     if "tokPv8E5On(" in fun:
         src += block(s, "inline bool tokPv8E5On()", "\n}")
     src += tok_epi_decl(s, fun)
