@@ -409,6 +409,17 @@ def block(s, st, end="\n};"):
     return s[a : s.index(end, a) + len(end)] + "\n"
 
 
+def host_helper(t, sig):
+    """Copy one inline definition even when the split inlines every call."""
+    require(t.count(sig) == t.count("\n" + sig + " {") == 1, "Unknown host helper " + sig)
+    line = block(t, sig, "\n").rstrip()
+    fn = line + "\n" if line.endswith("}") else block(t, sig, "\n}")
+    require(not re.search(r"(?m)^\s*#", fn), "Unexpected directive in " + sig)
+    require(re.search(r"\breturn\b", fn), "Missing return in " + sig)
+    check_single_body(fn[fn.index("{"):].rstrip(), sig)
+    return fn
+
+
 def trunk_launchers(c):
     """Reuse the split's runtime policy. Keep the old launcher on pre-C221 sources."""
     start = "template <int BIT, class... KA, class... A>\ninline void trunkPdlLaunch"
@@ -2321,6 +2332,21 @@ def diffusion_trim_host(c):
     return src + trim
 
 
+def toma_short_host(files, s, launcher):
+    """Keep the short launcher and its CUDA registrations in the matching split."""
+    if "toma_short90::" + launcher + "(" not in s:
+        return ""
+    t = get(files, "toma_short90")
+    key = "inline void " + launcher + "("
+    require(t.count(key) == 1, "Unknown short launcher " + launcher)
+    # The selector can be inlined. Share its original name, static and environment policy.
+    selector = host_helper(t, "inline bool short132On()")
+    start = t.index(key)
+    proto = t[start:t.index("{", start)].removeprefix("inline ").rstrip()
+    require(proto.endswith(")") and ";" not in proto, "Unexpected short launcher " + launcher)
+    return "namespace toma_short90 {\n" + selector + proto + ";\n}\n"
+
+
 def zy16_expand(files, wide=False):
     kernels = ZY16_ALL if wide else ZY16_KERNELS
     launches = ZY16_ALL_LAUNCH if wide else ZY16_LAUNCH
@@ -2331,14 +2357,24 @@ def zy16_expand(files, wide=False):
         "Unknown runtime flags",
     )
     src = zy16_host(s)
+    src += toma_short_host(files, s, "launchF16OutDown64x48")
     trim = diffusion_trim_host(c) if wide and "dTrim16(" in s else ""
     if "lfmath::allowApprox2" in s or "lfmath::allowApprox2" in trim:
         src += level2_guard(c)
     if trim:
         src += "bool fp8TriHopper();\n" + trim
+    # QKV uses the same policy. Keep its definition in the split fingerprint.
+    short_hacc = ""
+    if "dgHaccShort512On(" in s:
+        key = "inline bool dgHaccShort512On(int M, int N) {"
+        require(s.count(key) == 1, "Unknown short HACC selector")
+        short_hacc = block(s, key, "\n}")
+        check_single_body(short_hacc[short_hacc.index("{"):].rstrip(), key)
+        require(c.count("inline unsigned* pvOvfPtr();") == 1, "Unknown overflow getter")
+        src += "namespace fl90 { unsigned* pvOvfPtr(); }\n"
     src += block(c, "#ifndef LF_TLS", "#endif") + block(c, "#define CK(", "while (0)")
     src += block(c, "template <class... KA, class... A>\ninline void pdlLaunch", "\n}")
-    src += "\nnamespace dgemm90 {\n" + block(s, "struct ZeroYP {")
+    src += "\nnamespace dgemm90 {\n" + short_hacc + block(s, "struct ZeroYP {")
     if wide:
         src += block(s, "struct F16N256P {")
         # The copied launcher names QKVG FinK. Its body stays in the base split.
@@ -2761,7 +2797,8 @@ def flash_expand(files, route):
             require(c.count("inline int flFastMax(bool k8) {") == 1, "Unknown flFastMax definition")
             limit = block(c, "inline int flFastMax(bool k8) {", "\n}")
     fun_chk = block(s, "template <int LAST>\ninline void " + STAGE_ROUTES[route][2][0] + "(", "\n}")
-    if level2 or "lfmath::allowApprox2()" in limit or "lfmath::allowApprox2()" in fun_chk:
+    no195 = "flFrozen16No195(" in fun_chk
+    if level2 or no195 or "lfmath::allowApprox2()" in limit or "lfmath::allowApprox2()" in fun_chk:
         # Keep the optional C144 level distinct from a bare --approx.
         src += level2_guard(c)
     src += block(c, "#ifndef LF_TLS", "#endif") + block(c, "#define CK(", "while (0)")
@@ -2783,7 +2820,7 @@ def flash_expand(files, route):
     )
     if "fillItemDiv(" in fun_chk:
         src += block(s, "inline void fillItemDiv(", "\n}")
-    if any(k in fun_chk for k in ("flFz(", "flFzMode(", "flFrozen16(", "flFrozen8(")):
+    if no195 or any(k in fun_chk for k in ("flFz(", "flFzMode(", "flFrozen16(", "flFrozen8(")):
         require(
             s.count("constexpr int flFz(") == 1
             and s.count("inline int flFzMode()") == 1
@@ -2797,6 +2834,10 @@ def flash_expand(files, route):
             + block(s, "inline bool flFrozen16(", "\n}")
             + block(s, "inline bool flFrozen8(", "\n}")
         )
+    if no195:
+        # Preserve both the environment opt-outs and the driver's per-job level.
+        src += host_helper(s, "inline int sp16No195Env()")
+        src += host_helper(s, "inline bool flFrozen16No195(const Params& p, bool stream, bool sparseMask = false)")
     if route in ("flash16", "flash16x2", "flash16x3"):
         src += flash_body_switches(s, STAGE_ROUTES[route][3][0])
     if route in ("flash16", "flash16x3") and "++BIAST16_LAUNCHES" in fun_chk:
@@ -2902,14 +2943,18 @@ def tok_sparse_state(c, gates):
     veto = "inline bool allowToma() { return APPROX_MODE >= 2 && TOMA_OPT; }"
     require(c.count(veto) == 1, "Unexpected token ToMA gate")
     src += veto + "\n"
+    return src + spatt_guard(c, gates) + "}\n"
+
+
+def spatt_guard(c, gates):
     if "lfmath::allowSpatt" in gates:
         # A server can change permission between jobs. Only the driver owns this flag.
         flag = "inline LF_TLS bool SPATT_OPT = false;"
         gate = "inline bool allowSpatt() { return APPROX_MODE >= 2 && SPATT_OPT; }"
         require(re.findall(r"(?m)^inline LF_TLS bool SPATT_OPT\b[^\n;]*;", c) == [flag], "Unexpected token SPATT_OPT state")
         require(re.findall(r"(?m)^inline bool allowSpatt\(.*", c) == [gate], "Unexpected token --spatt gate")
-        src += "extern LF_TLS bool SPATT_OPT;\n" + gate + "\n"
-    return src + "}\n"
+        return "extern LF_TLS bool SPATT_OPT;\n" + gate + "\n"
+    return ""
 
 
 def tok_sparse_decls(s, fun, helpers):
@@ -3308,6 +3353,8 @@ def tok_expand(files, short=False, vt=False, r4=False, full=False):
     if "inline bool tok5s3qLw32Env(" in s:
         src += block(s, "inline bool tok5s3qLw32Env(", "}").replace("inline bool tok5s3qLw32Env(", "static inline bool tok5s3qLw32Env(", 1)
     fun = launcher
+    if "tokMaxN(" in fun:
+        src += host_helper(s, "inline int tokMaxN()")
     if "tok90_spMask" in fun:
         src += tok_sparse_decls(s, fun, helpers)
     if "tokPv8E5On(" in fun:
@@ -3962,6 +4009,16 @@ TT16_BASE = "template <bool PTRIM = false, bool HACC = false>\n"
 TT16_LNTR = "template <bool PTRIM = false, bool HACC = false, bool LNTR = false>\n"
 
 
+def tin_geom_hooks(common, code):
+    """Register zero-once padding caches with the original driver's geometry changes."""
+    if "GEOM_HOOKS" not in code:
+        return ""
+    hooks = "std::vector<std::function<void()>> GEOM_HOOKS;"
+    declarations = re.findall(r"(?m)^inline LF_TLS [^;\n]*\bGEOM_HOOKS\b[^;\n]*;", common)
+    require(declarations == ["inline LF_TLS " + hooks], "Missing or ambiguous geometry hooks")
+    return "extern LF_TLS " + hooks + "\n"
+
+
 def tin_extract(files):
     """Extract the original or the templated three-warpgroup launcher. The private struct name prevents collisions."""
     s = get(files, "tout90")
@@ -4038,6 +4095,7 @@ size_t smemLimit();
 """
     )
     host += block(c, "#ifndef LF_TLS", "#endif") + block(c, "#define CK(", "while (0)")
+    host += tin_geom_hooks(c, fun)
     host += block(c, "template <class... KA, class... A>\ninline void pdlLaunch", "\n}")
     host += trunk_launchers(c)
     host += block(c, "inline bool fitsSmem(", "\n") + block(
@@ -4152,9 +4210,11 @@ def tin_list(base, inp, p0, exe, args, flags, wd, bank):
     expected = "_ZN6tout9017runGatedTin16_3WGEPK13__nv_bfloat16PKfS4_S4_S4_PK6__halfS7_Pfii"
     require(keys == {expected} and keys <= names(p0, "W"), "Need an unchanged weak 3WG host entry")
     state = {"STREAM", "FORGET_HOOKS", "_ZN6tout9010FUSE_TIN16E"}
+    if "GEOM_HOOKS" in host or "GEOM_HOOKS" in host0:
+        state.add("GEOM_HOOKS")
     require(
         state <= names(obj, "U") and state <= names(p0, "u"),
-        "3WG driver must share stream, forget hooks and FUSE_TIN16 globals",
+        "3WG driver must share stream, cache hooks and FUSE_TIN16 globals",
     )
     refs = {sym for sym in names(obj, "U") if k in sym}
     # New specializations can reside in p0 as weak definitions until pinned.
@@ -4266,6 +4326,7 @@ extern std::vector<std::function<void()>> FORGET_HOOKS;
 int h90TriMin();
 """
     host+=block(c,"#ifndef LF_TLS","#endif")+block(c,"#define CK(","while (0)")
+    host += tin_geom_hooks(c, s)
     host+=block(c,"template <class... KA, class... A>\ninline void pdlLaunch","\n}")
     host += trunk_launchers(c)
     host+=block(c,"inline bool fitsSmem(","\n")
@@ -4325,6 +4386,8 @@ def tin90_state(driver, base):
         row[2] for line in capture(["nm", "--defined-only", str(base)]).splitlines()
         if len(row := line.split()) == 3 and row[1] in ("u", "V")
     }
+    if "GEOM_HOOKS" in uses:
+        symbols.add("GEOM_HOOKS")
     for sym in ("_ZN5tin905I8OUTE", "_ZN6lfmath12TRUNK_COARSEE"):
         if sym in shared or sym in uses:
             symbols.add(sym)
@@ -4342,6 +4405,8 @@ def gg_state(driver, base):
     for flag in ("_ZN4fl908Q_PACKEDE", "_ZN4fl9011Q8_16_ARMEDE"):
         if flag in uses or flag in shared:
             symbols.add(flag)
+    # An older GG path may not consume every plan field, and spModeEnv can be unused.
+    symbols.update(sym for sym in uses if re.fullmatch(r"_ZN4fl90\d+TRI_KEY_\w+E|_ZN6lfmath9SPATT_OPTE", sym))
     require(symbols <= uses and symbols <= shared, "Missing shared GG job state or unsupported storage model")
 
 
@@ -4395,6 +4460,7 @@ def gg_expand(files, old_signature=""):
     host = zy16_host(s) + """
 #include <cuda_bf16.h>
 #include <map>
+#include <cmath>
 #include <cstring>
 #include <cuda/annotated_ptr>
 #include <array>
@@ -4415,10 +4481,15 @@ bool fp8TriHopper();
             definition = block(c, label, "}")
             require(definition.count("{") == 1 and "return " in definition, "Unexpected GG setting " + name)
             trim += definition
-    if "lfmath::allowApprox2" in s or "lfmath::allowApprox2" in trim or "lfmath::allowApprox2" in c[c.index("inline int compactQEnv(") : c.index("inline uint8_t* v8tScratch(")]:
+    policy = part(c, "inline int compactQEnv(", "inline uint8_t* v8tScratch(")
+    if "lfmath::allowApprox2" in s or "lfmath::allowApprox2" in trim or "lfmath::allowApprox2" in policy:
         host += level2_guard(c)
     host += trim
     host += block(c, "#ifndef LF_TLS", "#endif") + block(c, "#define CK(", "while (0)")
+    if "lfmath::allowSpatt" in policy:
+        host += "namespace lfmath {\n" + spatt_guard(c, policy) + "}\n"
+    if "fl90::triKeyScratch(" in entry:
+        host += host_helper(c, "inline bool capturingNow()")
     host += block(c, "template <class... KA, class... A>\ninline void pdlLaunch", "\n}")
     host += trunk_launchers(c)
     host += block(c, "inline bool fitsSmem(", "\n") + block(c, "template <class K> void smemAttrNamed(", "\n}")
@@ -4434,8 +4505,19 @@ bool fp8TriHopper();
 extern LF_TLS int V8T_L, V8T_T, BLK32K_L, BLK32K_T;
 extern LF_TLS bool V8T_ONLY, V8T_BIAST, BLK32K_ONLY, Q_COMPACT;
 """
-    policy = part(c, "inline int compactQEnv(", "inline uint8_t* v8tScratch(")
     host += gg_kv_policy(policy)
+    if "fl90::triKeyScratch(" in entry:
+        host += host_helper(c, "inline uint8_t* triKeyScratch(int slot, size_t need)")
+    if "fl90::TRI_KEY_PLAN" in entry:
+        require(c.count("struct TriKeyPlan {") == 1, "Unknown GG triangle key plan")
+        host += block(c, "struct TriKeyPlan {")
+    for state in ("bool TRI_KEY_PASS = false", "TriKeyPlan TRI_KEY_PLAN",
+                  "const uint8_t* TRI_KEY_FUSED_IRREG = nullptr", "int TRI_KEY_FUSED_NIRREG = 0"):
+        declaration = state.split(" = ")[0]
+        name = declaration.split()[-1]
+        if "fl90::" + name in entry:
+            require(c.count("inline LF_TLS " + state + ";") == 1, "Unknown GG state " + name)
+            host += "extern LF_TLS " + declaration + ";\n"
     if "fl90::Q8_16_ARMED" in s:
         require(c.count("inline LF_TLS bool Q8_16_ARMED = false;") == 1, "Unknown Q8 query state")
         host += "extern LF_TLS bool Q8_16_ARMED;\n"
@@ -4467,6 +4549,13 @@ extern LF_TLS bool V8T_ONLY, V8T_BIAST, BLK32K_ONLY, Q_COMPACT;
     host += block(go, "inline bool goutE8On(", "\n}") + decl(go, "inline std::pair<uint8_t*, float> packGoE8(")
     host += block(s, "struct FuseGin {")+"extern LF_TLS FuseGin FUSE_GIN;\n"
     host += layout+part(s,"struct ParamsGG {","#if LF_GIN90")
+    if "ggCf(" in entry:
+        host += host_helper(s, "inline int ggCf(const ParamsGG& p)")
+    # Earlier runGateGin versions already carry the type and packer as a local class and lambda.
+    if "ggQkvS8Pack(" in entry and "auto ggQkvS8Pack = [](" not in entry:
+        tag = "struct GgQkvS8W { const int8_t* wQkv = nullptr; const int8_t* wB = nullptr; const float* dSc = nullptr; };"
+        require(s.count(tag) == 1, "Unknown GG packed weight type")
+        host += tag + "\n" + host_helper(s, "inline GgQkvS8W ggQkvS8Pack(const half* dQkv, const half* dB)")
     for marker in ("inline float qkvKShift(", "inline float qkvVShift("):
         if marker in s:
             host += decl(s, marker)
@@ -4626,6 +4715,7 @@ using half = __half;
     src += block(c, "#ifndef LF_TLS", "#endif") + block(c, "#define CK(", "while (0)")
     src += block(c, "template <class... KA, class... A>\ninline void pdlLaunch", "\n}")
     src += hacc8_host(files)
+    src += toma_short_host(files, s, "launchFp8OutDown64x48" if route == "zy8" else "launchUpSwigluE8_64x192")
     src += "\nnamespace " + ns + " {\n"
 
     def decl(key):
@@ -4659,6 +4749,9 @@ using half = __half;
         src += shared_zy_floor(s) + shared_zy_config(s)
         if "inline bool hacc8ScaleOk(" in s:
             src += block(s, "inline bool hacc8ScaleOk(", "\n}")
+        # The same mask selects the XA path outside the editable launcher.
+        if "dgU1536Mask(" in s:
+            src += host_helper(s, "inline int dgU1536Mask()")
         for suffix in ["2Wg", "1Wg", "2WgN64", "Tile"]:
             key = "launchFp8ZeroY" + suffix
             term = launch(key)
