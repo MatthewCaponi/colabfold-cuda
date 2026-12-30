@@ -1667,6 +1667,36 @@ def build(args):
     os.close(lock)
 
 
+ATOM_E8 = "atomAttentionWg90E8K"
+
+
+def atom_e8_probe(files):
+    """Extract the native E8 body and its helpers, skipping the adjacent half kernel."""
+    s = get(files, "atom")
+    start = s.index("namespace atomwg {")
+    half, _, end_half = span(s, "atomAttentionWg90K")
+    params = s.index("struct ParamsE8 {")
+    a, b, end = span(s, ATOM_E8)
+    require(start < half < end_half < params < a, "Unexpected atomwg helper layout")
+    helpers = s[start:half] + s[params:a]
+    require("__global__" not in helpers, "Unexpected kernel in atomwg helpers")
+    require(
+        s[a:b].strip() == "template <int LB = 6, bool ORD0 = true>\n"
+        "__global__ void __launch_bounds__(128, LB) atomAttentionWg90E8K(const __grid_constant__ ParamsE8 p)",
+        "Expected the fixed two-argument native E8 signature. Use a full split for template changes.",
+    )
+    check_single_body(s[b:end], ATOM_E8)
+    # This object is discarded. Keep the direct overflow write used in the main module.
+    flag = "__device__ unsigned LF_FL_PVOVF;"
+    require(get(files, "flash90").splitlines().count(flag) == 1, "Expected one flash overflow flag definition")
+    return (
+        pre(files).replace("extern " + flag, flag)
+        + "#include <cstring>\n"
+        + block(get(files, "flash"), "__device__ __forceinline__ uint32_t pack2(", "\n}")
+        + helpers + s[a:end] + "\n}\n"
+    )
+
+
 def probe_specs(files, active, labels):
     """Create a compile-only request. Never infer actual dispatch from a probe."""
     tokens = {k: n for n, ks in active.items() for k in ks}
@@ -1707,6 +1737,13 @@ def probe_specs(files, active, labels):
                     "Only the compiled 32x128 atom TMA signature is supported",
                 )
                 params = "const __grid_constant__ AtomAttTmaP"
+            elif k == ATOM_E8:
+                require(
+                    n == "atom" and m[2] in ("6,true", "6,false"),
+                    "Native E8 probes support only <6,true> and <6,false>",
+                )
+                name = "atomwg::" + name
+                params = "const __grid_constant__ atomwg::ParamsE8"
             elif n == "atom":
                 params = "__half const*, float const*, __half const*, int const*, float const*, unsigned long, __half const*, __half*, int, int, float, int, float, unsigned short const*"
             else:
@@ -1899,25 +1936,10 @@ def inspect_sass(obj, symbol, label, regs, summary, *, probe=False):
     )
 
 
-def probe(args):
-    """Check isolated code generation without building or executing an application."""
-    require(
-        not (
-            args.init
-            or args.verify
-            or args.focus
-            or args.list
-            or args.from_profile
-            or args.up_launcher
-            or args.cache
-        ),
-        "Use --probe with only --src, -j, --pin-names and --sass. It needs no cache.",
-    )
-    tc = Toolchain.detect()
-    src = args.src.expanduser().resolve()
-    inp = snapshot(src)
+def probe_jobs(inp, labels):
     _, active = split(inp)
     for h, extra in {
+        "atom": [ATOM_E8],
         "tok90": [
             "tok90_" + name + s for name in ("5s2q", "5s3q", "6wg2q") for s in ("K", "_pv8tK", "_vt8K")
         ]
@@ -1955,7 +1977,34 @@ def probe(args):
         for k in extra:
             if k + "(" in get(inp, h) and k not in active.get(h, []):
                 active.setdefault(h, []).append(k)
-    groups = body_jobs(inp, active, probe_specs(inp, active, args.probe))
+    specs = probe_specs(inp, active, labels)
+    e8 = specs.pop(ATOM_E8, [])
+    groups = body_jobs(inp, active, specs)
+    if e8:
+        code = atom_e8_probe(inp)
+        for line in e8:
+            groups[signature(line)] = (code + line + "\n", "")
+    return groups
+
+
+def probe(args):
+    """Check isolated code generation without building or executing an application."""
+    require(
+        not (
+            args.init
+            or args.verify
+            or args.focus
+            or args.list
+            or args.from_profile
+            or args.up_launcher
+            or args.cache
+        ),
+        "Use --probe with only --src, -j, --pin-names and --sass. It needs no cache.",
+    )
+    tc = Toolchain.detect()
+    src = args.src.expanduser().resolve()
+    inp = snapshot(src)
+    groups = probe_jobs(inp, args.probe)
     require(len(groups) == len({v.replace(" ", "") for v in args.probe}), "Probe label mismatch")
     with tempfile.TemporaryDirectory(prefix="warp-probe-") as tmp:
 
