@@ -1634,7 +1634,7 @@ struct LnQParams : LnParams {
 // stored are normed (q and k AdaLN) from the registers, and the two warpgroups run the four projections (WG0: Q then K,
 // WG1: gate then V). The Qkv weights ride the Ffn's staging ring: Q / gate / K / V at 80 / 112 / 144 / 176 KiB, asked for
 // as slots 1, 2, 3 are drained. Same arithmetic, the same rounding points and the same stores as the two kernels.
-template <bool ACT16_IN>
+template <bool ACT16_IN, int OPT = 0>
 __global__ void __launch_bounds__(384, 1) atomFfnQkv90LnK(const __grid_constant__ LnQParams p) {
   // (ChatGPT #686: the launcher fuses only calls without out / act16Out, so their store arms are dropped here)
   constexpr bool HAS_OUT = false, HAS_ACT16 = false;
@@ -1857,15 +1857,22 @@ __global__ void __launch_bounds__(384, 1) atomFfnQkv90LnK(const __grid_constant_
     if (wg == 0 && lane == 0) barArrive(empty);
     const uint2* sAttU2 = reinterpret_cast<const uint2*>(sAtt);
     if constexpr (FAST64) {
+      const int gR1 = (OPT >= 1 && S5 && COND16) ? (5 - s0) : 0, gR2 = (OPT >= 1 && S5 && COND16) ? (10 - s0) : 0;
+      float4 gCur;
+      if constexpr (OPT >= 1 && S5 && COND16) gCur = u2f4h(gPre16[0]);
       float4 vc[8];
       float red[8];
       auto stepResT = [&](auto rTag) {
         constexpr int r = decltype(rTag)::value;
         const int srow = cwarp * 8 + r;
         float4 v = ACT16_IN ? u2f4bf(aRaw16[r]) : aReg[r];
+        if constexpr (OPT >= 1 && S5 && COND16) {
+          if constexpr (r >= 1 && r <= 5) { if (r == gR1) gCur = u2f4h(gPre16[1]); }
+          if constexpr (r >= 6)           { if (r == gR2) gCur = u2f4h(gPre16[2]); }
+        }
         if (liveOf(r)) {
           const float4 dv = u2f4(sAttU2[srow * 32 + (lane ^ (srow & 7))]);
-          const float4 gv = COND16 ? u2f4h(selF(gPre16, rTag)) : selF(gPre, rTag);
+          const float4 gv = (OPT >= 1 && S5 && COND16) ? gCur : (COND16 ? u2f4h(selF(gPre16, rTag)) : selF(gPre, rTag));
           v.x += dv.x * gv.x; v.y += dv.y * gv.y; v.z += dv.z * gv.z; v.w += dv.w * gv.w;
           if (HAS_OUT) reinterpret_cast<float4*>(p.act + (size_t)rowOf(r) * 128)[lane] = v;
           else       aReg[r] = v;
@@ -1895,6 +1902,11 @@ __global__ void __launch_bounds__(384, 1) atomFfnQkv90LnK(const __grid_constant_
 #pragma unroll
         for (int r = 0; r < 8; ++r) red[r] += __shfl_xor_sync(~0u, red[r], o);
       }
+      const int spR1 = (OPT >= 1 && S5 && COND16) ? (5 - s0) : 0, spR2 = (OPT >= 1 && S5 && COND16) ? (10 - s0) : 0;
+      float4 scCur, shCur;
+      if constexpr (OPT >= 1 && S5 && COND16) {
+        scCur = u2f4h(make_uint2(spPre16[0].x, spPre16[0].y)); shCur = u2f4bf(make_uint2(spPre16[0].z, spPre16[0].w));
+      }
       auto storeXT = [&](auto rTag) {
         constexpr int r = decltype(rTag)::value;
         const int srow = cwarp * 8 + r;
@@ -1902,7 +1914,11 @@ __global__ void __launch_bounds__(384, 1) atomFfnQkv90LnK(const __grid_constant_
         if (liveOf(r)) {
           const float4 v = vc[r];
           float4 sc, sh;
-          if constexpr (COND16) {
+          if constexpr (OPT >= 1 && S5 && COND16) {
+            if constexpr (r >= 1 && r <= 5) { if (r == spR1) { scCur = u2f4h(make_uint2(spPre16[1].x, spPre16[1].y)); shCur = u2f4bf(make_uint2(spPre16[1].z, spPre16[1].w)); } }
+            if constexpr (r >= 6)           { if (r == spR2) { scCur = u2f4h(make_uint2(spPre16[2].x, spPre16[2].y)); shCur = u2f4bf(make_uint2(spPre16[2].z, spPre16[2].w)); } }
+            sc = scCur; sh = shCur;
+          } else if constexpr (COND16) {
             const uint4 sp = selF(spPre16, rTag);
             sc = u2f4h(make_uint2(sp.x, sp.y)); sh = u2f4bf(make_uint2(sp.z, sp.w));
           } else {
@@ -2191,6 +2207,9 @@ __global__ void __launch_bounds__(384, 1) atomFfnQkv90LnK(const __grid_constant_
           }
         }
       }
+      const int tgR1 = (OPT >= 1 && S5 && COND16) ? (5 - s0) : 0, tgR2 = (OPT >= 1 && S5 && COND16) ? (10 - s0) : 0;
+      float4 tgCur;
+      if constexpr (OPT >= 1 && S5 && COND16) tgCur = u2f4h(tg3_16[0]);
       uint2 xb[8];                // the rows as the next Qkv would read them back (bf16), zero where there is no row
 #pragma unroll
       for (int r = 0; r < 8; ++r) { xb[r] = make_uint2(0u, 0u); }
@@ -2203,8 +2222,12 @@ __global__ void __launch_bounds__(384, 1) atomFfnQkv90LnK(const __grid_constant_
           const float4 o1 = reinterpret_cast<const float4*>(sO1 + srow * OSTR)[lane];
           float4 xv = aReg[r];
           float4 tgv; float pmv = 1.f;
+          if constexpr (OPT >= 1 && S5 && COND16) {
+            if constexpr (r >= 1 && r <= 5) { if (r == tgR1) tgCur = u2f4h(tg3_16[1]); }
+            if constexpr (r >= 6)           { if (r == tgR2) tgCur = u2f4h(tg3_16[2]); }
+          }
           if constexpr (S5) {
-            tgv = COND16 ? u2f4h(selF(tg3_16, rTag)) : selF(tg3, rTag); pmv = selF(pm3, rTag);
+            tgv = (OPT >= 1 && COND16) ? tgCur : (COND16 ? u2f4h(selF(tg3_16, rTag)) : selF(tg3, rTag)); pmv = selF(pm3, rTag);
           } else {
             const unsigned u = (unsigned)row - __umulhi((unsigned)row, p.invQ) * (unsigned)p.q1;
             const int pr = (row < p.q1) ? row : (int)(u >= (unsigned)p.q1 ? u - (unsigned)p.q1 : u);
@@ -2261,14 +2284,33 @@ __global__ void __launch_bounds__(384, 1) atomFfnQkv90LnK(const __grid_constant_
         asm volatile("bar.sync 1, 256;\n" ::: "memory");      // (every consumer has read sO: [0, 32 KiB) is free)
         uint8_t* sXq = smem;
         uint8_t* sXk = smem + SX_B;
+        const int qkR1 = (OPT >= 1 && S5 && COND16) ? (5 - s0) : 0, qkR2 = (OPT >= 1 && S5 && COND16) ? (10 - s0) : 0;
+        float4 qsrCur, qhrCur, ksrCur, khrCur;
+        if constexpr (OPT >= 1) {
+          qsrCur = u2f4h(make_uint2(qp16[0].x, qp16[0].y)); qhrCur = u2f4bf(make_uint2(qp16[0].z, qp16[0].w));
+          ksrCur = u2f4h(make_uint2(kp16[0].x, kp16[0].y)); khrCur = u2f4bf(make_uint2(kp16[0].z, kp16[0].w));
+        }
         auto storeQk = [&](auto rTag) {
           constexpr int r = decltype(rTag)::value;
           const int srow = cwarp * 8 + r;
           uint2 hq = make_uint2(0u, 0u), hk = make_uint2(0u, 0u);
           if (liveOf(r)) {
-            const uint4 qpv = selF(qp16, rTag), kpv = selF(kp16, rTag);
-            const float4 qsr = u2f4h(make_uint2(qpv.x, qpv.y)), qhr = u2f4bf(make_uint2(qpv.z, qpv.w));
-            const float4 ksr = u2f4h(make_uint2(kpv.x, kpv.y)), khr = u2f4bf(make_uint2(kpv.z, kpv.w));
+            float4 qsr, qhr, ksr, khr;
+            if constexpr (OPT >= 1) {
+              if constexpr (r >= 1 && r <= 5) { if (r == qkR1) {
+                qsrCur = u2f4h(make_uint2(qp16[1].x, qp16[1].y)); qhrCur = u2f4bf(make_uint2(qp16[1].z, qp16[1].w));
+                ksrCur = u2f4h(make_uint2(kp16[1].x, kp16[1].y)); khrCur = u2f4bf(make_uint2(kp16[1].z, kp16[1].w));
+              } }
+              if constexpr (r >= 6) { if (r == qkR2) {
+                qsrCur = u2f4h(make_uint2(qp16[2].x, qp16[2].y)); qhrCur = u2f4bf(make_uint2(qp16[2].z, qp16[2].w));
+                ksrCur = u2f4h(make_uint2(kp16[2].x, kp16[2].y)); khrCur = u2f4bf(make_uint2(kp16[2].z, kp16[2].w));
+              } }
+              qsr = qsrCur; qhr = qhrCur; ksr = ksrCur; khr = khrCur;
+            } else {
+              const uint4 qpv = selF(qp16, rTag), kpv = selF(kp16, rTag);
+              qsr = u2f4h(make_uint2(qpv.x, qpv.y)); qhr = u2f4bf(make_uint2(qpv.z, qpv.w));
+              ksr = u2f4h(make_uint2(kpv.x, kpv.y)); khr = u2f4bf(make_uint2(kpv.z, kpv.w));
+            }
             const float inv = rsqrtf(red[r] * (1.f / 128.f) + p.qEps);
             const float vx = v[r].x * inv, vy = v[r].y * inv, vz = v[r].z * inv, vw = v[r].w * inv;
             hq = make_uint2(pack2h(qsr.x * vx + qhr.x, qsr.y * vy + qhr.y),
@@ -2448,7 +2490,7 @@ static_assert(64 * 132 * 4 <= Ln2Lay::O_BARS && 2 * (Ln2Lay::SMEM + 1024) <= 233
 // p.e8h, the weights packed once at a power of two (packAtomFfnE8K): 4 + 2 QGMMA a chunk where the f16 form has 8 + 4 HGMMA,
 // and 24 KiB of weights a chunk where it has 48. Transition2's product, the residual, the LayerNorm and the epilogue are the
 // f16 form's. The slots keep their places (a chunk's up tile in the slot's first 16 KiB, its down tile at WUP_B).
-template <bool G306B, bool COND16, bool ACT16_IN, bool ACT16_OUT, bool E8 = false>
+template <bool G306B, bool COND16, bool ACT16_IN, bool ACT16_OUT, bool E8 = false, int OPT = 0>
 __global__ void __launch_bounds__(256, 2) atomFfn90Ln2K(const __grid_constant__ LnParams p) {
 #if LF_TRI90
   constexpr bool S5 = true, FAST64 = true;
@@ -2625,14 +2667,21 @@ __global__ void __launch_bounds__(256, 2) atomFfn90Ln2K(const __grid_constant__ 
     }
     const uint2* sAttU2 = reinterpret_cast<const uint2*>(sAtt);
     {
+      const int gR1 = (OPT >= 1 && S5 && COND16) ? (5 - s0) : 0, gR2 = (OPT >= 1 && S5 && COND16) ? (10 - s0) : 0;
+      float4 gCur;
+      if constexpr (OPT >= 1 && S5 && COND16) gCur = u2f4h(gPre16[0]);
       float red[8], mean8[8];
       auto stepResT = [&](auto rTag) {
         constexpr int r = decltype(rTag)::value;
         const int srow = cwarp * 8 + r;
         float4 v = ACT16_IN ? u2f4bf(aRaw16[r]) : aReg[r];
+        if constexpr (OPT >= 1 && S5 && COND16) {
+          if constexpr (r >= 1 && r <= 5) { if (r == gR1) gCur = u2f4h(gPre16[1]); }
+          if constexpr (r >= 6)           { if (r == gR2) gCur = u2f4h(gPre16[2]); }
+        }
         if (liveOf(r)) {
           const float4 dv = u2f4(sAttU2[srow * 32 + (lane ^ (srow & 7))]);
-          const float4 gv = COND16 ? u2f4h(selF(gPre16, rTag)) : selF(gPre, rTag);
+          const float4 gv = (OPT >= 1 && S5 && COND16) ? gCur : (COND16 ? u2f4h(selF(gPre16, rTag)) : selF(gPre, rTag));
           v.x += dv.x * gv.x; v.y += dv.y * gv.y; v.z += dv.z * gv.z; v.w += dv.w * gv.w;
           if (p.out) reinterpret_cast<float4*>(p.act + (size_t)rowOf(r) * 128)[lane] = v;
         }
@@ -2661,6 +2710,11 @@ __global__ void __launch_bounds__(256, 2) atomFfn90Ln2K(const __grid_constant__ 
 #pragma unroll
         for (int r = 0; r < 8; ++r) red[r] += __shfl_xor_sync(~0u, red[r], o);
       }
+      const int spR1 = (OPT >= 1 && S5 && COND16) ? (5 - s0) : 0, spR2 = (OPT >= 1 && S5 && COND16) ? (10 - s0) : 0;
+      float4 scCur, shCur;
+      if constexpr (OPT >= 1 && S5 && COND16) {
+        scCur = u2f4h(make_uint2(spPre16[0].x, spPre16[0].y)); shCur = u2f4bf(make_uint2(spPre16[0].z, spPre16[0].w));
+      }
       auto storeXT = [&](auto rTag) {
         constexpr int r = decltype(rTag)::value;
         const int srow = cwarp * 8 + r;
@@ -2671,7 +2725,11 @@ __global__ void __launch_bounds__(256, 2) atomFfn90Ln2K(const __grid_constant__ 
           const float mean = mean8[r];
           v.x -= mean; v.y -= mean; v.z -= mean; v.w -= mean;
           float4 sc, sh;
-          if constexpr (COND16) {
+          if constexpr (OPT >= 1 && S5 && COND16) {
+            if constexpr (r >= 1 && r <= 5) { if (r == spR1) { scCur = u2f4h(make_uint2(spPre16[1].x, spPre16[1].y)); shCur = u2f4bf(make_uint2(spPre16[1].z, spPre16[1].w)); } }
+            if constexpr (r >= 6)           { if (r == spR2) { scCur = u2f4h(make_uint2(spPre16[2].x, spPre16[2].y)); shCur = u2f4bf(make_uint2(spPre16[2].z, spPre16[2].w)); } }
+            sc = scCur; sh = shCur;
+          } else if constexpr (COND16) {
             const uint4 sp = selF(spPre16, rTag);
             sc = u2f4h(make_uint2(sp.x, sp.y)); sh = u2f4bf(make_uint2(sp.z, sp.w));
           } else {
@@ -2918,6 +2976,9 @@ __global__ void __launch_bounds__(256, 2) atomFfn90Ln2K(const __grid_constant__ 
           }
         }
       }
+      const int tgR1 = (OPT >= 1 && S5 && COND16) ? (5 - s0) : 0, tgR2 = (OPT >= 1 && S5 && COND16) ? (10 - s0) : 0;
+      float4 tgCur;
+      if constexpr (OPT >= 1 && S5 && COND16) tgCur = u2f4h(tg3_16[0]);
       auto epiStep = [&](auto rTag) {
         constexpr int r = decltype(rTag)::value;
         const int srow = cwarp * 8 + r;
@@ -2926,8 +2987,12 @@ __global__ void __launch_bounds__(256, 2) atomFfn90Ln2K(const __grid_constant__ 
           const float4 o0 = reinterpret_cast<const float4*>(sO0 + srow * OSTR)[lane];
           float4 xv = aReg[r];
           float4 tgv; float pmv = 1.f;
+          if constexpr (OPT >= 1 && S5 && COND16) {
+            if constexpr (r >= 1 && r <= 5) { if (r == tgR1) tgCur = u2f4h(tg3_16[1]); }
+            if constexpr (r >= 6)           { if (r == tgR2) tgCur = u2f4h(tg3_16[2]); }
+          }
           if constexpr (S5) {
-            tgv = COND16 ? u2f4h(selF(tg3_16, rTag)) : selF(tg3, rTag); pmv = selF(pm3, rTag);
+            tgv = (OPT >= 1 && COND16) ? tgCur : (COND16 ? u2f4h(selF(tg3_16, rTag)) : selF(tg3, rTag)); pmv = selF(pm3, rTag);
           } else {
             const unsigned u = (unsigned)row - __umulhi((unsigned)row, p.invQ) * (unsigned)p.q1;
             const int pr = (row < p.q1) ? row : (int)(u >= (unsigned)p.q1 ? u - (unsigned)p.q1 : u);
@@ -2999,7 +3064,7 @@ static_assert(2 * (Q2Lay::SMEM + 1024) <= 233472, "atomQkv90Ln2K shared memory")
 // would be a multiply a value in a kernel that is bound by its instructions), so the accumulators and the epilogue are the
 // f16 form's. A warpgroup's two weights are 32 KiB, so both sit in its slot from the start and nothing is reloaded; 4 QGMMA
 // a product where the f16 form has 8 HGMMA. Outputs f16 as before.
-template <bool PRE_NORMED, bool COND16, bool ACT16_IN, bool E8 = false, bool OUT8 = false>
+template <bool PRE_NORMED, bool COND16, bool ACT16_IN, bool E8 = false, bool OUT8 = false, int OPT = 0>
 __global__ void __launch_bounds__(256, 2) atomQkv90Ln2K(const __grid_constant__ QkvLnParams p) {
 #if LF_TRI90
   constexpr bool S5 = !PRE_NORMED;
@@ -3167,6 +3232,12 @@ __global__ void __launch_bounds__(256, 2) atomQkv90Ln2K(const __grid_constant__ 
 #pragma unroll
         for (int r = 0; r < 8; ++r) red[r] += __shfl_xor_sync(~0u, red[r], o);
       }
+      const int qkR1 = (OPT >= 1 && S5 && COND16) ? (5 - s0) : 0, qkR2 = (OPT >= 1 && S5 && COND16) ? (10 - s0) : 0;
+      float4 qsrCur, qhrCur, ksrCur, khrCur;
+      if constexpr (OPT >= 1 && S5 && COND16) {
+        qsrCur = u2f4h(make_uint2(qp16[0].x, qp16[0].y)); qhrCur = u2f4bf(make_uint2(qp16[0].z, qp16[0].w));
+        ksrCur = u2f4h(make_uint2(kp16[0].x, kp16[0].y)); khrCur = u2f4bf(make_uint2(kp16[0].z, kp16[0].w));
+      }
       auto storeQk = [&](auto rTag) {
         constexpr int r = decltype(rTag)::value;
         const int srow = warp * 8 + r;
@@ -3174,7 +3245,17 @@ __global__ void __launch_bounds__(256, 2) atomQkv90Ln2K(const __grid_constant__ 
         uint32_t q4 = 0u, k4 = 0u;
         if (liveOf(r)) {
           float4 qsr, qhr, ksr, khr;
-          if constexpr (COND16) {
+          if constexpr (OPT >= 1 && S5 && COND16) {
+            if constexpr (r >= 1 && r <= 5) { if (r == qkR1) {
+              qsrCur = u2f4h(make_uint2(qp16[1].x, qp16[1].y)); qhrCur = u2f4bf(make_uint2(qp16[1].z, qp16[1].w));
+              ksrCur = u2f4h(make_uint2(kp16[1].x, kp16[1].y)); khrCur = u2f4bf(make_uint2(kp16[1].z, kp16[1].w));
+            } }
+            if constexpr (r >= 6) { if (r == qkR2) {
+              qsrCur = u2f4h(make_uint2(qp16[2].x, qp16[2].y)); qhrCur = u2f4bf(make_uint2(qp16[2].z, qp16[2].w));
+              ksrCur = u2f4h(make_uint2(kp16[2].x, kp16[2].y)); khrCur = u2f4bf(make_uint2(kp16[2].z, kp16[2].w));
+            } }
+            qsr = qsrCur; qhr = qhrCur; ksr = ksrCur; khr = khrCur;
+          } else if constexpr (COND16) {
             const uint4 qpv = selC(qp16, rTag), kpv = selC(kp16, rTag);
             qsr = u2f4h(make_uint2(qpv.x, qpv.y)); qhr = u2f4bf(make_uint2(qpv.z, qpv.w));
             ksr = u2f4h(make_uint2(kpv.x, kpv.y)); khr = u2f4bf(make_uint2(kpv.z, kpv.w));
@@ -3213,7 +3294,7 @@ __global__ void __launch_bounds__(256, 2) atomQkv90Ln2K(const __grid_constant__ 
   __syncthreads();
 
   float acc[64];
-  auto product = [&](uint32_t sX_u, uint32_t wOff) __attribute__((always_inline)) {
+  auto product = [&](uint32_t sX_u, uint32_t wOff, bool prefQb = false) __attribute__((always_inline)) {
     fenceF(acc);
     asm volatile("wgmma.fence.sync.aligned;\n" ::: "memory");
     if constexpr (E8) {
@@ -3232,6 +3313,9 @@ __global__ void __launch_bounds__(256, 2) atomQkv90Ln2K(const __grid_constant__ 
     mmaSS128<1>(acc, desc128(sX_u + 8192u + 96u),desc128(slot + 16384u + 96u));
     }
     asm volatile("wgmma.commit_group.sync.aligned;\n" ::: "memory");
+    if constexpr (OPT >= 1 && OUT8) {
+      if (prefQb && wg == 0 && lane < 4) asm volatile("prefetch.global.L1 [%0];\n" :: "l"(p.qBias8 + lane * 32));
+    }
     asm volatile("wgmma.wait_group.sync.aligned 0;\n" ::: "memory");
     fenceF(acc);
   };
@@ -3339,7 +3423,7 @@ __global__ void __launch_bounds__(256, 2) atomQkv90Ln2K(const __grid_constant__ 
 
   // first pair: q (warpgroup 0) and g (warpgroup 1) from Xq
   barWait(full + wg, 0);
-  product(su(sXq), 0u);
+  product(su(sXq), 0u, true);
   if constexpr (!E8) {
     if ((tid & 127) == 0) {      // the slot is free: W_k (warpgroup 0) / W_v (warpgroup 1)
       barExpect(full + wg, WUP_B);
@@ -3761,7 +3845,7 @@ __global__ void __launch_bounds__(256, 2) atomQkvSt90Ln2K(const __grid_constant_
 // sums there, warpgroup 0's weights at 80 KiB (slot 1, free after chunk 2: asked for then), warpgroup 1's at 48 KiB
 // (slot 0's down third + slot 1's head, free after chunk 3), warpgroup 0's output stage at 32 KiB. Two blocks an SM, 256
 // threads, 114,752 B as before. Same arithmetic, rounding points and stores as the two kernels.
-template <bool ACT16_IN, bool E8, bool OUT8 = false, bool QKV_E8 = E8>
+template <bool ACT16_IN, bool E8, bool OUT8 = false, bool QKV_E8 = E8, int OPT = 0>
 __global__ void __launch_bounds__(256, 2) atomFfnQkv90Ln2K(const __grid_constant__ LnQParams p) {
   // (ChatGPT #686: the launcher fuses only calls without out / act16Out, so their store arms are dropped here)
   constexpr bool HAS_OUT = false, HAS_ACT16 = false;
@@ -3945,14 +4029,21 @@ __global__ void __launch_bounds__(256, 2) atomFfnQkv90Ln2K(const __grid_constant
     }
     const uint2* sAttU2 = reinterpret_cast<const uint2*>(sAtt);
     {
+      const int gR1 = (OPT >= 1 && S5 && COND16) ? (5 - s0) : 0, gR2 = (OPT >= 1 && S5 && COND16) ? (10 - s0) : 0;
+      float4 gCur;
+      if constexpr (OPT >= 1 && S5 && COND16) gCur = u2f4h(gPre16[0]);
       float red[8], mean8[8];
       auto stepResT = [&](auto rTag) {
         constexpr int r = decltype(rTag)::value;
         const int srow = cwarp * 8 + r;
         float4 v = ACT16_IN ? u2f4bf(aRaw16[r]) : aReg[r];
+        if constexpr (OPT >= 1 && S5 && COND16) {
+          if constexpr (r >= 1 && r <= 5) { if (r == gR1) gCur = u2f4h(gPre16[1]); }
+          if constexpr (r >= 6)           { if (r == gR2) gCur = u2f4h(gPre16[2]); }
+        }
         if (liveOf(r)) {
           const float4 dv = u2f4(sAttU2[srow * 32 + (lane ^ (srow & 7))]);
-          const float4 gv = COND16 ? u2f4h(selF(gPre16, rTag)) : selF(gPre, rTag);
+          const float4 gv = (OPT >= 1 && S5 && COND16) ? gCur : (COND16 ? u2f4h(selF(gPre16, rTag)) : selF(gPre, rTag));
           v.x += dv.x * gv.x; v.y += dv.y * gv.y; v.z += dv.z * gv.z; v.w += dv.w * gv.w;
           if (HAS_OUT) reinterpret_cast<float4*>(p.act + (size_t)rowOf(r) * 128)[lane] = v;
         }
@@ -3981,6 +4072,11 @@ __global__ void __launch_bounds__(256, 2) atomFfnQkv90Ln2K(const __grid_constant
 #pragma unroll
         for (int r = 0; r < 8; ++r) red[r] += __shfl_xor_sync(~0u, red[r], o);
       }
+      const int spR1 = (OPT >= 1 && S5 && COND16) ? (5 - s0) : 0, spR2 = (OPT >= 1 && S5 && COND16) ? (10 - s0) : 0;
+      float4 scCur, shCur;
+      if constexpr (OPT >= 1 && S5 && COND16) {
+        scCur = u2f4h(make_uint2(spPre16[0].x, spPre16[0].y)); shCur = u2f4bf(make_uint2(spPre16[0].z, spPre16[0].w));
+      }
       auto storeXT = [&](auto rTag) {
         constexpr int r = decltype(rTag)::value;
         const int srow = cwarp * 8 + r;
@@ -3991,7 +4087,11 @@ __global__ void __launch_bounds__(256, 2) atomFfnQkv90Ln2K(const __grid_constant
           const float mean = mean8[r];
           v.x -= mean; v.y -= mean; v.z -= mean; v.w -= mean;
           float4 sc, sh;
-          if constexpr (COND16) {
+          if constexpr (OPT >= 1 && S5 && COND16) {
+            if constexpr (r >= 1 && r <= 5) { if (r == spR1) { scCur = u2f4h(make_uint2(spPre16[1].x, spPre16[1].y)); shCur = u2f4bf(make_uint2(spPre16[1].z, spPre16[1].w)); } }
+            if constexpr (r >= 6)           { if (r == spR2) { scCur = u2f4h(make_uint2(spPre16[2].x, spPre16[2].y)); shCur = u2f4bf(make_uint2(spPre16[2].z, spPre16[2].w)); } }
+            sc = scCur; sh = shCur;
+          } else if constexpr (COND16) {
             const uint4 sp = selF(spPre16, rTag);
             sc = u2f4h(make_uint2(sp.x, sp.y)); sh = u2f4bf(make_uint2(sp.z, sp.w));
           } else {
@@ -4277,6 +4377,9 @@ __global__ void __launch_bounds__(256, 2) atomFfnQkv90Ln2K(const __grid_constant
           qp16[d] = kp16[d] = make_uint4(0u, 0u, 0u, 0u);
         }
       }
+      const int tgR1 = (OPT >= 1 && S5 && COND16) ? (5 - s0) : 0, tgR2 = (OPT >= 1 && S5 && COND16) ? (10 - s0) : 0;
+      float4 tgCur;
+      if constexpr (OPT >= 1 && S5 && COND16) tgCur = u2f4h(tg3_16[0]);
       uint2 xb[8];                // the rows as the next Qkv would read them back (bf16), zero where there is no row
 #pragma unroll
       for (int r = 0; r < 8; ++r) { xb[r] = make_uint2(0u, 0u); }
@@ -4288,8 +4391,12 @@ __global__ void __launch_bounds__(256, 2) atomFfnQkv90Ln2K(const __grid_constant
           const float4 o0 = reinterpret_cast<const float4*>(sO0 + srow * OSTR)[lane];
           float4 xv = aReg[r];
           float4 tgv; float pmv = 1.f;
+          if constexpr (OPT >= 1 && S5 && COND16) {
+            if constexpr (r >= 1 && r <= 5) { if (r == tgR1) tgCur = u2f4h(tg3_16[1]); }
+            if constexpr (r >= 6)           { if (r == tgR2) tgCur = u2f4h(tg3_16[2]); }
+          }
           if constexpr (S5) {
-            tgv = COND16 ? u2f4h(selF(tg3_16, rTag)) : selF(tg3, rTag); pmv = selF(pm3, rTag);
+            tgv = (OPT >= 1 && COND16) ? tgCur : (COND16 ? u2f4h(selF(tg3_16, rTag)) : selF(tg3, rTag)); pmv = selF(pm3, rTag);
           } else {
             const unsigned u = (unsigned)row - __umulhi((unsigned)row, p.invQ) * (unsigned)p.q1;
             const int pr = (row < p.q1) ? row : (int)(u >= (unsigned)p.q1 ? u - (unsigned)p.q1 : u);
@@ -4350,6 +4457,12 @@ __global__ void __launch_bounds__(256, 2) atomFfnQkv90Ln2K(const __grid_constant
 #pragma unroll
           for (int r = 0; r < 8; ++r) red[r] += __shfl_xor_sync(~0u, red[r], o);
         }
+        const int qkR1 = (OPT >= 1 && S5 && COND16) ? (5 - s0) : 0, qkR2 = (OPT >= 1 && S5 && COND16) ? (10 - s0) : 0;
+        float4 qsrCur, qhrCur, ksrCur, khrCur;
+        if constexpr (OPT >= 1) {
+          qsrCur = u2f4h(make_uint2(qp16[0].x, qp16[0].y)); qhrCur = u2f4bf(make_uint2(qp16[0].z, qp16[0].w));
+          ksrCur = u2f4h(make_uint2(kp16[0].x, kp16[0].y)); khrCur = u2f4bf(make_uint2(kp16[0].z, kp16[0].w));
+        }
         auto storeQk = [&](auto rTag) {
           constexpr int r = decltype(rTag)::value;
           const int srow = cwarp * 8 + r;
@@ -4357,7 +4470,17 @@ __global__ void __launch_bounds__(256, 2) atomFfnQkv90Ln2K(const __grid_constant
           uint32_t q4 = 0u, k4 = 0u;
           if (liveOf(r)) {
             float4 qsr, qhr, ksr, khr;
-            {
+            if constexpr (OPT >= 1) {
+              if constexpr (r >= 1 && r <= 5) { if (r == qkR1) {
+                qsrCur = u2f4h(make_uint2(qp16[1].x, qp16[1].y)); qhrCur = u2f4bf(make_uint2(qp16[1].z, qp16[1].w));
+                ksrCur = u2f4h(make_uint2(kp16[1].x, kp16[1].y)); khrCur = u2f4bf(make_uint2(kp16[1].z, kp16[1].w));
+              } }
+              if constexpr (r >= 6) { if (r == qkR2) {
+                qsrCur = u2f4h(make_uint2(qp16[2].x, qp16[2].y)); qhrCur = u2f4bf(make_uint2(qp16[2].z, qp16[2].w));
+                ksrCur = u2f4h(make_uint2(kp16[2].x, kp16[2].y)); khrCur = u2f4bf(make_uint2(kp16[2].z, kp16[2].w));
+              } }
+              qsr = qsrCur; qhr = qhrCur; ksr = ksrCur; khr = khrCur;
+            } else {
               const uint4 qpv = selF(qp16, rTag), kpv = selF(kp16, rTag);
               qsr = u2f4h(make_uint2(qpv.x, qpv.y)); qhr = u2f4bf(make_uint2(qpv.z, qpv.w));
               ksr = u2f4h(make_uint2(kpv.x, kpv.y)); khr = u2f4bf(make_uint2(kpv.z, kpv.w));
@@ -4391,7 +4514,7 @@ __global__ void __launch_bounds__(256, 2) atomFfnQkv90Ln2K(const __grid_constant
         asm volatile("fence.proxy.async.shared::cta;\n" ::: "memory");
         __syncthreads();
         float acc[64];
-        auto product = [&](uint32_t sX_u, uint32_t wOff) __attribute__((always_inline)) {
+        auto product = [&](uint32_t sX_u, uint32_t wOff, bool prefQb = false) __attribute__((always_inline)) {
           fenceF(acc);
           asm volatile("wgmma.fence.sync.aligned;\n" ::: "memory");
           if constexpr (QKV_E8) {
@@ -4410,6 +4533,9 @@ __global__ void __launch_bounds__(256, 2) atomFfnQkv90Ln2K(const __grid_constant
           mmaSS128<1>(acc, desc128(sX_u + 8192u + 96u),desc128(slotQ + 16384u + 96u));
           }
           asm volatile("wgmma.commit_group.sync.aligned;\n" ::: "memory");
+          if constexpr (OPT >= 1 && OUT8) {
+            if (prefQb && wg == 0 && lane < 4) asm volatile("prefetch.global.L1 [%0];\n" :: "l"(p.qBias8 + lane * 32));
+          }
           asm volatile("wgmma.wait_group.sync.aligned 0;\n" ::: "memory");
           fenceF(acc);
         };
@@ -4517,7 +4643,7 @@ __global__ void __launch_bounds__(256, 2) atomFfnQkv90Ln2K(const __grid_constant
 
         // first pair: q (warpgroup 0) and g (warpgroup 1) from Xq
         barWait(fullQ + wg, 0);
-        product(su(sXq), 0u);
+        product(su(sXq), 0u, true);
         if constexpr (!QKV_E8) {
           if ((tid & 127) == 0) {      // the slotQ is free: W_k (warpgroup 0) / W_v (warpgroup 1)
             barExpect(fullQ + wg, WUP_B);
@@ -5300,8 +5426,24 @@ inline void runQkvLn(float* act, const half* prevY, const float* prevGate, const
           FUSEQ.lastOut8 = true; didOut8 = true;
         }
         FUSEQ.reqOut8 = false;
+        static const int kdaAffnQ = getenv("AF3_ATOM_KDA_AFFN") ? atoi(getenv("AF3_ATOM_KDA_AFFN")) : 0;
+        if (kdaAffnQ >= 1) {
+          static bool attrQ8K = false;
+          if (!attrQ8K) {
+            auto setA = [](auto kf) {
+              CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)Q2Lay::SMEM));
+              CK(cudaFuncSetAttribute(kf, cudaFuncAttributePreferredSharedMemoryCarveout, 100));
+            };
+            setA(atomQkv90Ln2K<false, true, true,  true, false, 1>); setA(atomQkv90Ln2K<false, true, false, true, false, 1>);
+            setA(atomQkv90Ln2K<false, true, true,  true, true,  1>); setA(atomQkv90Ln2K<false, true, false, true, true,  1>);
+            attrQ8K = true;
+          }
+        }
         if (useCond16 && useAct16 && fuseQkvRoute(A, q1, qg, kv) != 3) fuseMismatch();
-        auto k8 = didOut8
+        auto k8 = (useCond16 && kdaAffnQ >= 1)
+                ? (didOut8 ? (useAct16 ? atomQkv90Ln2K<false, true, true, true, true,  1> : atomQkv90Ln2K<false, true, false, true, true,  1>)
+                           : (useAct16 ? atomQkv90Ln2K<false, true, true, true, false, 1> : atomQkv90Ln2K<false, true, false, true, false, 1>))
+                : didOut8
                 ? (useCond16 ? (useAct16 ? atomQkv90Ln2K<false, true,  true,  true, true>  : atomQkv90Ln2K<false, true,  false, true, true>)
                              : (useAct16 ? atomQkv90Ln2K<false, false, true,  true, true>  : atomQkv90Ln2K<false, false, false, true, true>))
                 : (useCond16 ? (useAct16 ? atomQkv90Ln2K<false, true,  true,  true, false> : atomQkv90Ln2K<false, true,  false, true, false>)
@@ -5709,14 +5851,46 @@ inline void runLn(float* act, const half* y, const float* gate, const float* sca
               didOut8 = true;
             }
             FUSEQ.nextOut8 = false;
-            auto kq = didOut8 ? (useAct16In ? atomFfnQkv90Ln2K<true, true, true>  : atomFfnQkv90Ln2K<false, true, true>)
+            static const int kdaAffnFQ = getenv("AF3_ATOM_KDA_AFFN") ? atoi(getenv("AF3_ATOM_KDA_AFFN")) : 0;
+            if (kdaAffnFQ >= 1) {
+              static bool attrQ2K = false;
+              if (!attrQ2K) {
+                auto setA = [](auto kf) {
+                  CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)Ln2Lay::SMEM));
+                  CK(cudaFuncSetAttribute(kf, cudaFuncAttributePreferredSharedMemoryCarveout, 100));
+                };
+                setA(atomFfnQkv90Ln2K<false, true, false, true, 1>); setA(atomFfnQkv90Ln2K<true, true, false, true, 1>);
+                setA(atomFfnQkv90Ln2K<false, true, true,  true, 1>); setA(atomFfnQkv90Ln2K<true, true, true,  true, 1>);
+                attrQ2K = true;
+              }
+            }
+            auto kq = (kdaAffnFQ >= 1)
+                    ? (didOut8 ? (useAct16In ? atomFfnQkv90Ln2K<true, true, true,  true, 1> : atomFfnQkv90Ln2K<false, true, true,  true, 1>)
+                               : (useAct16In ? atomFfnQkv90Ln2K<true, true, false, true, 1> : atomFfnQkv90Ln2K<false, true, false, true, 1>))
+                    : didOut8 ? (useAct16In ? atomFfnQkv90Ln2K<true, true, true>  : atomFfnQkv90Ln2K<false, true, true>)
                               : (useAct16In ? atomFfnQkv90Ln2K<true, true, false> : atomFfnQkv90Ln2K<false, true, false>);
             pdlLaunch(kq, dim3(grid), dim3(Ln2Lay::THREADS), (size_t)Ln2Lay::SMEM, pq);
             FUSEQ.f = FUSEQ.a; FUSEQ.f.A = A; FUSEQ.f.q1 = q1; FUSEQ.f.route = 3; FUSEQ.f.eps = eps; FUSEQ.f.out8 = didOut8; FUSEQ.armed = false; FUSEQ.done = true; FUSEQ.age = 0;
             return;
           }
-          auto k8 = useAct16In ? (useAct16Out ? atomFfn90Ln2K<true, true, true,  true,  true> : atomFfn90Ln2K<true, true, true,  false, true>)
-                               : (useAct16Out ? atomFfn90Ln2K<true, true, false, true,  true> : atomFfn90Ln2K<true, true, false, false, true>);
+          static const int kdaAffnF8 = getenv("AF3_ATOM_KDA_AFFN") ? atoi(getenv("AF3_ATOM_KDA_AFFN")) : 0;
+          if (kdaAffnF8 >= 1) {
+            static bool attr8K = false;
+            if (!attr8K) {
+              auto setA = [](auto kf) {
+                CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)Ln2Lay::SMEM));
+                CK(cudaFuncSetAttribute(kf, cudaFuncAttributePreferredSharedMemoryCarveout, 100));
+              };
+              setA(atomFfn90Ln2K<true, true, true,  true,  true, 1>); setA(atomFfn90Ln2K<true, true, true,  false, true, 1>);
+              setA(atomFfn90Ln2K<true, true, false, true,  true, 1>); setA(atomFfn90Ln2K<true, true, false, false, true, 1>);
+              attr8K = true;
+            }
+          }
+          auto k8 = (kdaAffnF8 >= 1)
+                  ? (useAct16In ? (useAct16Out ? atomFfn90Ln2K<true, true, true,  true,  true, 1> : atomFfn90Ln2K<true, true, true,  false, true, 1>)
+                                : (useAct16Out ? atomFfn90Ln2K<true, true, false, true,  true, 1> : atomFfn90Ln2K<true, true, false, false, true, 1>))
+                  : (useAct16In ? (useAct16Out ? atomFfn90Ln2K<true, true, true,  true,  true> : atomFfn90Ln2K<true, true, true,  false, true>)
+                                : (useAct16Out ? atomFfn90Ln2K<true, true, false, true,  true> : atomFfn90Ln2K<true, true, false, false, true>));
           if (pdl64 && !fresh8) pdlLaunch(k8, dim3(grid), dim3(Ln2Lay::THREADS), (size_t)Ln2Lay::SMEM, p);
           else k8<<<grid, Ln2Lay::THREADS, Ln2Lay::SMEM, STREAM>>>(p);
           return;
@@ -5746,7 +5920,23 @@ inline void runLn(float* act, const half* y, const float* gate, const float* sca
             didOut8 = true;
           }
           FUSEQ.nextOut8 = false;
-          auto kq = didOut8 ? (useAct16In ? atomFfnQkv90Ln2K<true, false, true,  true> : atomFfnQkv90Ln2K<false, false, true,  true>)
+          static const int kdaAffnFL = getenv("AF3_ATOM_KDA_AFFN") ? atoi(getenv("AF3_ATOM_KDA_AFFN")) : 0;
+          if (kdaAffnFL >= 1) {
+            static bool attrQ2LK = false;
+            if (!attrQ2LK) {
+              auto setA = [](auto kf) {
+                CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)Ln2Lay::SMEM));
+                CK(cudaFuncSetAttribute(kf, cudaFuncAttributePreferredSharedMemoryCarveout, 100));
+              };
+              setA(atomFfnQkv90Ln2K<false, false, false, true, 1>); setA(atomFfnQkv90Ln2K<true, false, false, true, 1>);
+              setA(atomFfnQkv90Ln2K<false, false, true,  true, 1>); setA(atomFfnQkv90Ln2K<true, false, true,  true, 1>);
+              attrQ2LK = true;
+            }
+          }
+          auto kq = (kdaAffnFL >= 1)
+                  ? (didOut8 ? (useAct16In ? atomFfnQkv90Ln2K<true, false, true,  true, 1> : atomFfnQkv90Ln2K<false, false, true,  true, 1>)
+                             : (useAct16In ? atomFfnQkv90Ln2K<true, false, false, true, 1> : atomFfnQkv90Ln2K<false, false, false, true, 1>))
+                  : didOut8 ? (useAct16In ? atomFfnQkv90Ln2K<true, false, true,  true> : atomFfnQkv90Ln2K<false, false, true,  true>)
                             : (useAct16In ? atomFfnQkv90Ln2K<true, false, false, true> : atomFfnQkv90Ln2K<false, false, false, true>);
           pdlLaunch(kq, dim3(grid), dim3(Ln2Lay::THREADS), (size_t)Ln2Lay::SMEM, pq);
           FUSEQ.f = FUSEQ.a; FUSEQ.f.A = A; FUSEQ.f.q1 = q1; FUSEQ.f.route = 3; FUSEQ.f.eps = eps; FUSEQ.f.out8 = didOut8; FUSEQ.armed = false; FUSEQ.done = true; FUSEQ.age = 0;
@@ -5817,8 +6007,22 @@ inline void runLn(float* act, const half* y, const float* gate, const float* sca
         pq.tm_w = tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_FLOAT16, (*QKV_PACKED)[FUSEQ.a.wq], {128, 128, 4}, {256, 32768}, {64, 128, 1}, CU_TENSOR_MAP_SWIZZLE_128B);
         pq.qScSh16 = FUSEQ.a.qScSh16; pq.kScSh16 = FUSEQ.a.kScSh16; pq.qg = FUSEQ.a.qg; pq.kv = FUSEQ.a.kv; pq.qEps = eps;
         FUSEQ.nextOut8 = false;
-        if (useAct16In) pdlLaunch(atomFfnQkv90LnK<true>, dim3(grid), dim3(384), (size_t)SM0_1, pq);
-        else            pdlLaunch(atomFfnQkv90LnK<false>, dim3(grid), dim3(384), (size_t)SM0_1, pq);
+        static const int kdaAffnL1 = getenv("AF3_ATOM_KDA_AFFN") ? atoi(getenv("AF3_ATOM_KDA_AFFN")) : 0;
+        if (kdaAffnL1 >= 1) {
+          static bool attrQK = false;
+          if (!attrQK) {
+            CK(cudaFuncSetAttribute(atomFfnQkv90LnK<false, 1>, cudaFuncAttributeMaxDynamicSharedMemorySize, SM0_1));
+            CK(cudaFuncSetAttribute(atomFfnQkv90LnK<true,  1>, cudaFuncAttributeMaxDynamicSharedMemorySize, SM0_1));
+            attrQK = true;
+          }
+        }
+        if (kdaAffnL1 >= 1) {
+          if (useAct16In) pdlLaunch(atomFfnQkv90LnK<true, 1>, dim3(grid), dim3(384), (size_t)SM0_1, pq);
+          else            pdlLaunch(atomFfnQkv90LnK<false, 1>, dim3(grid), dim3(384), (size_t)SM0_1, pq);
+        } else {
+          if (useAct16In) pdlLaunch(atomFfnQkv90LnK<true>, dim3(grid), dim3(384), (size_t)SM0_1, pq);
+          else            pdlLaunch(atomFfnQkv90LnK<false>, dim3(grid), dim3(384), (size_t)SM0_1, pq);
+        }
         FUSEQ.f = FUSEQ.a; FUSEQ.f.A = A; FUSEQ.f.q1 = q1; FUSEQ.f.route = 1; FUSEQ.f.eps = eps; FUSEQ.f.out8 = false; FUSEQ.armed = false; FUSEQ.done = true; FUSEQ.age = 0;
         return;
       }

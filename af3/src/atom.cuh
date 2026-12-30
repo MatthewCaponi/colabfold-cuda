@@ -596,7 +596,7 @@ __device__ __forceinline__ void mmaQK128H(uint32_t* d, const uint32_t* a, uint64
                : "+r"(d[0]), "+r"(d[1]), "+r"(d[2]), "+r"(d[3]), "+r"(d[4]), "+r"(d[5]), "+r"(d[6]), "+r"(d[7]), "+r"(d[8]), "+r"(d[9]), "+r"(d[10]), "+r"(d[11]), "+r"(d[12]), "+r"(d[13]), "+r"(d[14]), "+r"(d[15]), "+r"(d[16]), "+r"(d[17]), "+r"(d[18]), "+r"(d[19]), "+r"(d[20]), "+r"(d[21]), "+r"(d[22]), "+r"(d[23]), "+r"(d[24]), "+r"(d[25]), "+r"(d[26]), "+r"(d[27]), "+r"(d[28]), "+r"(d[29]), "+r"(d[30]), "+r"(d[31])
                : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "l"(b));
 }
-template <bool HQK = false, int LB = 4, bool ORD0 = false, bool PVH = false>
+template <bool HQK = false, int LB = 4, bool ORD0 = false, bool PVH = false, int OPT = 0>
 __global__ void __launch_bounds__(128, LB) atomAttentionWg90K(const __grid_constant__ Params p) {
 #if defined(__CUDA_ARCH_FEAT_SM90_ALL)
   extern __shared__ __align__(1024) uint8_t smem[];
@@ -826,18 +826,30 @@ __global__ void __launch_bounds__(128, LB) atomAttentionWg90K(const __grid_const
 #pragma unroll
     for (int t = 0; t < 8; ++t) mmaPV64(o, pa[t], desc128(uV + t * 2048));
     wgCommit();
+    float inv0 = 0.f, inv1 = 0.f;
+    uint32_t gsa[(OPT >= 2 && !HQK) ? 4 : 1], gsb[(OPT >= 2 && !HQK) ? 4 : 1];
+    if constexpr (OPT >= 2 && !HQK) {
+      // PTX 9.0 legal PV-shadow overlap: independent scalars and gates only (no in-flight operand-A/acc reads).
+      l0 += __shfl_xor_sync(~0u, l0, 1); l0 += __shfl_xor_sync(~0u, l0, 2);
+      l1 += __shfl_xor_sync(~0u, l1, 1); l1 += __shfl_xor_sync(~0u, l1, 2);
+      inv0 = fdividef(p.outScale, l0); inv1 = fdividef(p.outScale, l1);
+#pragma unroll
+      for (int et = 0; et < 4; ++et) { gsa[et] = sg2(ga[et]); gsb[et] = sg2(gb[et]); }
+    }
     wgWait0();
 #pragma unroll
     for (int i = 0; i < 32; ++i) asm volatile("" : "+f"(o[i]));
-    l0 += __shfl_xor_sync(~0u, l0, 1); l0 += __shfl_xor_sync(~0u, l0, 2);
-    l1 += __shfl_xor_sync(~0u, l1, 1); l1 += __shfl_xor_sync(~0u, l1, 2);
-    const float inv0 = fdividef(p.outScale, l0), inv1 = fdividef(p.outScale, l1);
+    if constexpr (!(OPT >= 2 && !HQK)) {
+      l0 += __shfl_xor_sync(~0u, l0, 1); l0 += __shfl_xor_sync(~0u, l0, 2);
+      l1 += __shfl_xor_sync(~0u, l1, 1); l1 += __shfl_xor_sync(~0u, l1, 2);
+      inv0 = fdividef(p.outScale, l0); inv1 = fdividef(p.outScale, l1);
+    }
 #pragma unroll
     for (int et = 0; et < 4; ++et) {
       const float x0 = topH ? o[4 * et] : o[16 + 4 * et], x1 = topH ? o[4 * et + 1] : o[16 + 4 * et + 1];
       const float y0 = topH ? o[4 * et + 2] : o[16 + 4 * et + 2], y1 = topH ? o[4 * et + 3] : o[16 + 4 * et + 3];
-      asm("mul.rn.f16x2 %0, %1, %2;\n" : "=r"(lo[et]) : "r"(pack2(x0 * inv0, x1 * inv0)), "r"(sg2(ga[et])));
-      asm("mul.rn.f16x2 %0, %1, %2;\n" : "=r"(hi[et]) : "r"(pack2(y0 * inv1, y1 * inv1)), "r"(sg2(gb[et])));
+      asm("mul.rn.f16x2 %0, %1, %2;\n" : "=r"(lo[et]) : "r"(pack2(x0 * inv0, x1 * inv0)), "r"((OPT >= 2 && !HQK) ? gsa[et] : sg2(ga[et])));
+      asm("mul.rn.f16x2 %0, %1, %2;\n" : "=r"(hi[et]) : "r"(pack2(y0 * inv1, y1 * inv1)), "r"((OPT >= 2 && !HQK) ? gsb[et] : sg2(gb[et])));
     }
   }
   // The warp's 16 rows x 32 columns go through the (dead) K tile to become two 16-byte stores a thread.
@@ -915,7 +927,7 @@ __device__ __forceinline__ void mmaPV64E8(float* d, const uint32_t* a, uint64_t 
 // Native SM90 FP8 atom attention (AF3_ATOM_E8, 8a2 --approx=2 multi-wave): reads 256 B/atom qg8 + 256 B/atom kv8,
 // runs 2x m64n128k32.f16.e4m3.e4m3 QK, transposes 8 KiB sV8 (SW64B) -> sVT8 (SW128B+PERM16),
 // runs 4x m64n64k32.f32.e4m3.e4m3 PV, decodes #815 u8 gate with 0 MUFU.TANH. 24,640 B SMEM.
-template <int LB = 6, bool ORD0 = true>
+template <int LB = 6, bool ORD0 = true, int OPT = 0>
 __global__ void __launch_bounds__(128, LB) atomAttentionWg90E8K(const __grid_constant__ ParamsE8 p) {
 #if defined(__CUDA_ARCH_FEAT_SM90_ALL)
   extern __shared__ __align__(1024) uint8_t smem[];
@@ -983,7 +995,8 @@ __global__ void __launch_bounds__(128, LB) atomAttentionWg90E8K(const __grid_con
   float m0 = fmaxf(e0.x, e0.y), m1 = fmaxf(e1.x, e1.y);
   m0 = fmaxf(m0, __shfl_xor_sync(~0u, m0, 1)); m0 = fmaxf(m0, __shfl_xor_sync(~0u, m0, 2));
   m1 = fmaxf(m1, __shfl_xor_sync(~0u, m1, 1)); m1 = fmaxf(m1, __shfl_xor_sync(~0u, m1, 2));
-  const uint32_t mh0 = pack2(m0, m0), mh1 = pack2(m1, m1);
+  const uint32_t mh0 = pack2(m0, m0);
+  const uint32_t mh1 = pack2(m1, m1);
   constexpr uint32_t k256 = 0x5c005c00u; // (256.f, 256.f) in f16
   float l0 = 0.f, l1 = 0.f;
   uint32_t pa8[4][4];
@@ -991,28 +1004,58 @@ __global__ void __launch_bounds__(128, LB) atomAttentionWg90E8K(const __grid_con
     const float2 f = __half22float2(toH2(unpackE8H2(e)));
     acc += f.x + f.y;
   };
+  auto scEx2 = [&](uint32_t x, uint32_t mh) __attribute__((always_inline)) -> uint16_t {
+    return packE8H2(hmul2(ex2h2(hsub2(x, mh)), k256));
+  };
 #pragma unroll
   for (int t = 0; t < 4; ++t) {
-    uint16_t e0 = packE8H2(hmul2(ex2h2(hsub2(sh[8 * t + 0], mh0)), k256));
-    uint16_t e2 = packE8H2(hmul2(ex2h2(hsub2(sh[8 * t + 2], mh0)), k256));
+    uint16_t e0 = scEx2(sh[8 * t + 0], mh0);
+    uint16_t e2 = scEx2(sh[8 * t + 2], mh0);
     pa8[t][0] = (uint32_t)e0 | ((uint32_t)e2 << 16);
     addE8(e0, l0); addE8(e2, l0);
-    e0 = packE8H2(hmul2(ex2h2(hsub2(sh[8 * t + 4], mh0)), k256));
-    e2 = packE8H2(hmul2(ex2h2(hsub2(sh[8 * t + 6], mh0)), k256));
+    e0 = scEx2(sh[8 * t + 4], mh0);
+    e2 = scEx2(sh[8 * t + 6], mh0);
     pa8[t][2] = (uint32_t)e0 | ((uint32_t)e2 << 16);
     addE8(e0, l0); addE8(e2, l0);
-    uint16_t e1 = packE8H2(hmul2(ex2h2(hsub2(sh[8 * t + 1], mh1)), k256));
-    uint16_t e3 = packE8H2(hmul2(ex2h2(hsub2(sh[8 * t + 3], mh1)), k256));
+    uint16_t e1 = scEx2(sh[8 * t + 1], mh1);
+    uint16_t e3 = scEx2(sh[8 * t + 3], mh1);
     pa8[t][1] = (uint32_t)e1 | ((uint32_t)e3 << 16);
     addE8(e1, l1); addE8(e3, l1);
-    e1 = packE8H2(hmul2(ex2h2(hsub2(sh[8 * t + 5], mh1)), k256));
-    e3 = packE8H2(hmul2(ex2h2(hsub2(sh[8 * t + 7], mh1)), k256));
+    e1 = scEx2(sh[8 * t + 5], mh1);
+    e3 = scEx2(sh[8 * t + 7], mh1);
     pa8[t][3] = (uint32_t)e1 | ((uint32_t)e3 << 16);
     addE8(e1, l1); addE8(e3, l1);
   }
   barWait(bV, 0);
   // Transpose sV8 [128 keys][64 d] (SWIZZLE_64B) -> sVT8 [64 d][128 keys] (SWIZZLE_128B + PERM16)
-  {
+  if constexpr (OPT >= 1) {
+    // Bank-conflict-free Solution A: LDS 1-way (was 2-way), STS 1-way (was 8-way), 8192/8192 byte-identical.
+    const uint32_t kg = (uint32_t)(lane >> 2), a = (uint32_t)(lane & 3);
+    const uint32_t kBase = kg * 16u, sw = kg >> 2;
+    const uint32_t dChunk = (uint32_t)wiw;
+    const uint32_t k0 = 2u * a + sw, k1 = 2u * a + (sw ^ 1u), k2 = 8u + k0, k3 = 8u + k1;
+#pragma unroll 1
+    for (uint32_t i = 0; i < 4; ++i) {
+      const uint32_t dgLo = (kg & 3u) ^ i;
+      const uint32_t dg = (dChunk << 2) | dgLo;
+      const uint32_t dBase = dg * 4u, dIn16 = dgLo << 2;
+      auto ldV = [&](uint32_t k) __attribute__((always_inline)) -> uint32_t {
+        const uint32_t row = kBase + k;
+        return *reinterpret_cast<const uint32_t*>(sV8 + row * 64u + ((dChunk ^ ((row >> 1) & 3u)) << 4) + dIn16);
+      };
+      uint32_t r0 = ldV(k0), r1 = ldV(k1), r2 = ldV(k2), r3 = ldV(k3);
+      if (sw) { uint32_t tm = r0; r0 = r1; r1 = tm; tm = r2; r2 = r3; r3 = tm; }
+      const uint32_t t0 = prmtB32(r0, r1, 0x5140u);
+      const uint32_t t1 = prmtB32(r2, r3, 0x5140u);
+      const uint32_t t2 = prmtB32(r0, r1, 0x7362u);
+      const uint32_t t3 = prmtB32(r2, r3, 0x7362u);
+      const uint32_t col = a * 4u;
+      *reinterpret_cast<uint32_t*>(sVT8 + (dBase + 0u) * 128u + ((kg ^ ((dBase + 0u) & 7u)) << 4) + col) = prmtB32(t0, t1, 0x5410u);
+      *reinterpret_cast<uint32_t*>(sVT8 + (dBase + 1u) * 128u + ((kg ^ ((dBase + 1u) & 7u)) << 4) + col) = prmtB32(t0, t1, 0x7632u);
+      *reinterpret_cast<uint32_t*>(sVT8 + (dBase + 2u) * 128u + ((kg ^ ((dBase + 2u) & 7u)) << 4) + col) = prmtB32(t2, t3, 0x5410u);
+      *reinterpret_cast<uint32_t*>(sVT8 + (dBase + 3u) * 128u + ((kg ^ ((dBase + 3u) & 7u)) << 4) + col) = prmtB32(t2, t3, 0x7632u);
+    }
+  } else {
     const uint32_t kg = (uint32_t)(tid >> 4), dg = (uint32_t)(tid & 15);
     const uint32_t kBase = kg * 16u, dBase = dg * 4u;
     const uint32_t dChunk = dg >> 2, dIn16 = (dg & 3u) << 2;
@@ -1054,10 +1097,16 @@ __global__ void __launch_bounds__(128, LB) atomAttentionWg90E8K(const __grid_con
     ga8[et] = __ldg(reinterpret_cast<const uint16_t*>(grow + et * 8));
     gb8[et] = __ldg(reinterpret_cast<const uint16_t*>(grow + 8 * 256 + et * 8));
   }
+  // PTX 9.0 legal PV-shadow overlap: independent scalars and gates only (no in-flight operand-A/acc reads).
   l0 += __shfl_xor_sync(~0u, l0, 1); l0 += __shfl_xor_sync(~0u, l0, 2);
   l1 += __shfl_xor_sync(~0u, l1, 1); l1 += __shfl_xor_sync(~0u, l1, 2);
   const float inv0 = fdividef(p.outScale, l0);
   const float inv1 = fdividef(p.outScale, l1);
+  uint32_t gsa8[OPT >= 2 ? 4 : 1], gsb8[OPT >= 2 ? 4 : 1];
+  if constexpr (OPT >= 2) {
+#pragma unroll
+    for (int et = 0; et < 4; ++et) { gsa8[et] = decGate2(ga8[et]); gsb8[et] = decGate2(gb8[et]); }
+  }
   wgWait0();
 #pragma unroll
   for (int i = 0; i < 32; ++i) asm volatile("" : "+f"(o[i]));
@@ -1068,8 +1117,8 @@ __global__ void __launch_bounds__(128, LB) atomAttentionWg90E8K(const __grid_con
   for (int et = 0; et < 4; ++et) {
     const float x0 = topH ? o[4 * et] : o[16 + 4 * et], x1 = topH ? o[4 * et + 1] : o[16 + 4 * et + 1];
     const float y0 = topH ? o[4 * et + 2] : o[16 + 4 * et + 2], y1 = topH ? o[4 * et + 3] : o[16 + 4 * et + 3];
-    asm("mul.rn.f16x2 %0, %1, %2;\n" : "=r"(lo[et]) : "r"(pack2(x0 * inv0, x1 * inv0)), "r"(decGate2(ga8[et])));
-    asm("mul.rn.f16x2 %0, %1, %2;\n" : "=r"(hi[et]) : "r"(pack2(y0 * inv1, y1 * inv1)), "r"(decGate2(gb8[et])));
+    asm("mul.rn.f16x2 %0, %1, %2;\n" : "=r"(lo[et]) : "r"(pack2(x0 * inv0, x1 * inv0)), "r"(OPT >= 2 ? gsa8[et] : decGate2(ga8[et])));
+    asm("mul.rn.f16x2 %0, %1, %2;\n" : "=r"(hi[et]) : "r"(pack2(y0 * inv1, y1 * inv1)), "r"(OPT >= 2 ? gsb8[et] : decGate2(gb8[et])));
     ovfBits |= (((lo[et] & 0x7c007c00u) + 0x04000400u) | ((hi[et] & 0x7c007c00u) + 0x04000400u));
   }
 #ifdef LF_FL90
@@ -2358,6 +2407,7 @@ void crossAttentionBlockT(float* actAll, const AtomStep& st, const AtomBlockCach
           static const bool wgPfEnv = !(getenv("AF3_ATOM_WG_PF") && !atoi(getenv("AF3_ATOM_WG_PF")));
           wp8.pfGate = wgPfEnv ? 1 : 0;
           fl90::PV_HACC_USED = true;
+          static const int kdaAtt = getenv("AF3_ATOM_KDA_ATT") ? atoi(getenv("AF3_ATOM_KDA_ATT")) : 0;
           if (!fp8TriHopper()) {
             if (wgUseOrd0)
               pdlLaunch(atomwg::atomAttentionWg90E8Dec16K<6, true>,
@@ -2366,10 +2416,14 @@ void crossAttentionBlockT(float* actAll, const AtomStep& st, const AtomBlockCach
               pdlLaunch(atomwg::atomAttentionWg90E8Dec16K<6, false>,
                         dim3((unsigned)NS, (unsigned)subs, 2u), dim3(128), (size_t)(32768 + 64), wp8);
           } else if (wgUseOrd0)
-            pdlLaunch(atomwg::atomAttentionWg90E8K<6, true>,
+            pdlLaunch(kdaAtt >= 2 ? atomwg::atomAttentionWg90E8K<6, true, 2>
+                    : kdaAtt == 1 ? atomwg::atomAttentionWg90E8K<6, true, 1>
+                                  : atomwg::atomAttentionWg90E8K<6, true, 0>,
                       dim3(2u, (unsigned)NS, (unsigned)subs), dim3(128), (size_t)(24576 + 64), wp8);
           else
-            pdlLaunch(atomwg::atomAttentionWg90E8K<6, false>,
+            pdlLaunch(kdaAtt >= 2 ? atomwg::atomAttentionWg90E8K<6, false, 2>
+                    : kdaAtt == 1 ? atomwg::atomAttentionWg90E8K<6, false, 1>
+                                  : atomwg::atomAttentionWg90E8K<6, false, 0>,
                       dim3((unsigned)NS, (unsigned)subs, 2u), dim3(128), (size_t)(24576 + 64), wp8);
         } else if (wgPlan.ok) {
           atomwg::Params wp{};
@@ -2383,13 +2437,20 @@ void crossAttentionBlockT(float* actAll, const AtomStep& st, const AtomBlockCach
           static const bool wgPvhEnv = !(getenv("AF3_ATOM_WG_PVH") && !atoi(getenv("AF3_ATOM_WG_PVH")));
           const bool wgUsePvh = wgWantF16 && wgPvhEnv && haccOk;
           if (wgUsePvh) fl90::PV_HACC_USED = true;
+          static const int kdaAttW = getenv("AF3_ATOM_KDA_ATT") ? atoi(getenv("AF3_ATOM_KDA_ATT")) : 0;
           if (wgUseOrd0)
-            pdlLaunch(wgUsePvh ? atomwg::atomAttentionWg90K<true, 6, true, true>
-                               : (wgWantF16 ? atomwg::atomAttentionWg90K<true, 5, true, false> : atomwg::atomAttentionWg90K<false, 4, true, false>),
+            pdlLaunch(kdaAttW >= 2
+                        ? (wgUsePvh ? atomwg::atomAttentionWg90K<true, 6, true, true, 2>
+                                    : (wgWantF16 ? atomwg::atomAttentionWg90K<true, 5, true, false, 2> : atomwg::atomAttentionWg90K<false, 4, true, false, 2>))
+                        : (wgUsePvh ? atomwg::atomAttentionWg90K<true, 6, true, true, 0>
+                                    : (wgWantF16 ? atomwg::atomAttentionWg90K<true, 5, true, false, 0> : atomwg::atomAttentionWg90K<false, 4, true, false, 0>)),
                       dim3(2u, (unsigned)NS, (unsigned)subs), dim3(128), (size_t)(32768 + 64), wp);
           else
-            pdlLaunch(wgUsePvh ? atomwg::atomAttentionWg90K<true, 6, false, true>
-                               : (wgWantF16 ? atomwg::atomAttentionWg90K<true, 5, false, false> : atomwg::atomAttentionWg90K<false, 4, false, false>),
+            pdlLaunch(kdaAttW >= 2
+                        ? (wgUsePvh ? atomwg::atomAttentionWg90K<true, 6, false, true, 2>
+                                    : (wgWantF16 ? atomwg::atomAttentionWg90K<true, 5, false, false, 2> : atomwg::atomAttentionWg90K<false, 4, false, false, 2>))
+                        : (wgUsePvh ? atomwg::atomAttentionWg90K<true, 6, false, true, 0>
+                                    : (wgWantF16 ? atomwg::atomAttentionWg90K<true, 5, false, false, 0> : atomwg::atomAttentionWg90K<false, 4, false, false, 0>)),
                       dim3((unsigned)NS, (unsigned)subs, 2u), dim3(128), (size_t)(32768 + 64), wp);
         } else
         if (pdl && fusedQkv) pdlLaunch(kH2, gridH2, dim3(64), (size_t)0,
