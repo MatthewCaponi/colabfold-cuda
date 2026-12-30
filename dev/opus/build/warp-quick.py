@@ -2237,6 +2237,14 @@ def diffusion_trim_host(c):
     # The standalone launcher shares the current diffusion phase with the driver.
     trim = block(c, "inline int dTrim16(", "\n}")
     src = ""
+    # Include the per-block gate before looking for the shared phase it reads.
+    if "dTrimLateNow()" in trim:
+        require(c.count("inline bool dTrimLateNow()") == 1
+                and c.count("inline LF_TLS int DT_BLK = -1;") == 1, "Unexpected diffusion block state")
+        now = block(c, "inline bool dTrimLateNow()", "\n}")
+        require("lfmath::DTRIM_LATE" in now and "lfmath::DT_BLK" in now, "Unexpected diffusion block gate")
+        src += "namespace lfmath { extern int DT_BLK; }\n"
+        trim = now + trim
     if "lfmath::DTRIM_LATE" in trim:
         require("inline LF_TLS bool DTRIM_LATE = false;" in c, "Unexpected diffusion phase state")
         src += "namespace lfmath { extern bool DTRIM_LATE; }\n"
@@ -2817,6 +2825,55 @@ def flash_expand(files, route):
     return src, fp(clean)
 
 
+def tok_sparse_helpers(s):
+    """Recognize the adjacent file-scope gates used by C369 before run2x2."""
+    keys = ("inline int tokSpEnvVal()", "inline bool tokSpStepOn()")
+    if not any(k in s for k in keys):
+        return ""
+    helpers = ""
+    for key in keys:
+        require(s.count(key) == s.count(key + " {") == 1, "Unexpected token gate " + key)
+        helper = block(s, key, "\n}")
+        require(not re.search(r"(?m)^\s*#", helper), "Unexpected directive in " + key)
+        check_single_body(helper[helper.index("{"):].rstrip(), key)
+        helpers += helper
+    require(s.count("inline void run2x2(") == 1 and helpers + "inline void run2x2(" in s,
+            "Expected adjacent sparse gates before run2x2")
+    return helpers
+
+
+def tok_sparse_state(c):
+    """Use the driver's flags and cleanup list, including the whole-job ToMA veto."""
+    hooks = "std::vector<std::function<void()>> FORGET_HOOKS;"
+    require(c.count("inline LF_TLS " + hooks) == 1, "Unexpected token cleanup hooks")
+    src = "#include <functional>\nextern LF_TLS " + hooks + "\nnamespace lfmath {\n"
+    for flag in ("TOMA_OPT", "DIFF_QKVG8_WIN", "DTRIM_LATE", "DIFF_FINE_8A", "DIFF_LATE_1A"):
+        require(c.count(f"inline LF_TLS bool {flag} = false;") == 1, "Unexpected token state " + flag)
+        src += f"extern LF_TLS bool {flag};\n"
+    veto = "inline bool allowToma() { return APPROX_MODE >= 2 && TOMA_OPT; }"
+    require(c.count(veto) == 1, "Unexpected token ToMA gate")
+    return src + veto + "\n}\n"
+
+
+def tok_sparse_decls(s, fun):
+    # Mask kernels live in the matching split. Keep their bodies in its fingerprint.
+    args = "(const __grid_constant__ VtParams p, int forceLast)"
+    decl = "__global__ void __launch_bounds__(32) tok90_spMaskK" + args
+    require(s.count("\n" + decl + " {") == 1, "Unexpected token mask signature")
+    src = decl + ";\n"
+    if "tok90_spMaskOptK" in fun:
+        opt = "template <int OPT>\n__global__ void __launch_bounds__(256) tok90_spMaskOptK" + args
+        require(s.count("\n" + opt + " {") == 1, "Unexpected optimized token mask signature")
+        require(not re.search(r"\btok90_spMaskOptK(?!<[13]><<<)", fun), "Unsupported token mask variant")
+        src += opt + ";\n"
+    helpers = tok_sparse_helpers(s)
+    if not helpers:
+        # The original #1548 branch keeps both gates inside the launcher.
+        require("auto tokSpEnvVal = []() -> int {" in fun and "auto tokSpStepOn = []() -> bool {" in fun,
+                "Missing sparse token gates")
+    return src + helpers
+
+
 def variant_block(s, route):
     """Recognize optional additional template families immediately above the existing launcher."""
     if route == "tok90":
@@ -2828,6 +2885,9 @@ def variant_block(s, route):
         a = span(s, "streamRows16_D16_4x2K")[2]
         pattern = r"\bstreamRows16_D16_4x[34]K(?=\s*\()"
     b = s.index(key, a)
+    if route == "tok90":
+        # Keep the host gates out of device headers and in the split fingerprint.
+        b -= len(tok_sparse_helpers(s))
     region = s[a:b]
     names = sorted(set(re.findall(pattern, re.sub(r"(?s)/\*.*?\*/|//[^\n]*", "", region))))
     if not names:
@@ -3000,6 +3060,10 @@ def tok_expand(files, short=False, vt=False, r4=False, full=False):
         + block(f, "constexpr int BIAS_B =", ";")
         + "}\n"
     )
+    main = not (short or vt or r4 or full)
+    launcher = block(s, "inline void run2x2(", "\n}") if main else ""
+    if "tok90_spMask" in launcher:
+        src += tok_sparse_state(c)
     src += s[s.index("namespace tk90 {") : s.index("inline LF_TLS bool TOK90_BIASPRE")]
     src += anchor
     if shift:
@@ -3186,7 +3250,9 @@ def tok_expand(files, short=False, vt=False, r4=False, full=False):
         src += block(s, "inline int tok5s3qLw32Env(", "}").replace("inline int tok5s3qLw32Env(", "static inline int tok5s3qLw32Env(", 1)
     if "inline bool tok5s3qLw32Env(" in s:
         src += block(s, "inline bool tok5s3qLw32Env(", "}").replace("inline bool tok5s3qLw32Env(", "static inline bool tok5s3qLw32Env(", 1)
-    fun = block(s, "inline void run2x2(", "\n}")
+    fun = launcher
+    if "tok90_spMask" in fun:
+        src += tok_sparse_decls(s, fun)
     if "tokPv8E5On(" in fun:
         src += block(s, "inline bool tokPv8E5On()", "\n}")
     src += tok_epi_decl(s, fun)
