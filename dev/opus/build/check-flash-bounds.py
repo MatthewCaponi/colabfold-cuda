@@ -27,6 +27,7 @@ constexpr int flFz(int e) { return e+100; }
 bool flFrozen16(bool ps, bool) { return ps; }
 std::integral_constant<int, EF> efTag;
 std::true_type btTag;
+constexpr bool BTV = decltype(btTag)::value;
 unsigned BIAST16_LAUNCHES;
 int slot[4], *oneSlot=slot, *twoSlots=slot+1, *oneFz=slot+2, *twoFz=slot+3;
 int *want, *allowed;
