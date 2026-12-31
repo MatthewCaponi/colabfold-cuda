@@ -924,19 +924,83 @@ __device__ __forceinline__ void mmaPV64E8(float* d, const uint32_t* a, uint64_t 
                  "+f"(d[24]), "+f"(d[25]), "+f"(d[26]), "+f"(d[27]), "+f"(d[28]), "+f"(d[29]), "+f"(d[30]), "+f"(d[31])
                : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "l"(b), "n"(SD));
 }
+// Adjacent windows, native E8 only. A SW32 row holds a single 32-channel head.
+__device__ __forceinline__ uint64_t desc32(uint32_t a) {
+  return (uint64_t)((a >> 4) & 0x3fffu) | ((uint64_t)(16 >> 4) << 16) | ((uint64_t)(256 >> 4) << 32) | ((uint64_t)3 << 62);
+}
+__device__ __forceinline__ void mmaQK96E8H(uint32_t* d, const uint32_t* a, uint64_t b) {
+  asm volatile("wgmma.mma_async.sync.aligned.m64n96k32.f16.e4m3.e4m3 "
+               "{%0,%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15,%16,%17,%18,%19,%20,%21,%22,%23}, {%24,%25,%26,%27}, %28, 1, 1, 1;\n"
+               : "+r"(d[0]), "+r"(d[1]), "+r"(d[2]), "+r"(d[3]), "+r"(d[4]), "+r"(d[5]), "+r"(d[6]), "+r"(d[7]),
+                 "+r"(d[8]), "+r"(d[9]), "+r"(d[10]), "+r"(d[11]), "+r"(d[12]), "+r"(d[13]), "+r"(d[14]), "+r"(d[15]),
+                 "+r"(d[16]), "+r"(d[17]), "+r"(d[18]), "+r"(d[19]), "+r"(d[20]), "+r"(d[21]), "+r"(d[22]), "+r"(d[23])
+               : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "l"(b));
+}
+__device__ __forceinline__ void mmaQK32E8H(uint32_t* d, const uint32_t* a, uint64_t b) {
+  asm volatile("wgmma.mma_async.sync.aligned.m64n32k32.f16.e4m3.e4m3 "
+               "{%0,%1,%2,%3,%4,%5,%6,%7}, {%8,%9,%10,%11}, %12, 1, 1, 1;\n"
+               : "+r"(d[0]), "+r"(d[1]), "+r"(d[2]), "+r"(d[3]), "+r"(d[4]), "+r"(d[5]), "+r"(d[6]), "+r"(d[7])
+               : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "l"(b));
+}
+template <int SD>
+__device__ __forceinline__ void mmaPV32E8(float* d, const uint32_t* a, uint64_t b) {
+  asm volatile("wgmma.mma_async.sync.aligned.m64n32k32.f32.e4m3.e4m3 "
+               "{%0,%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15}, {%16,%17,%18,%19}, %20, %21, 1, 1;\n"
+               : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3]), "+f"(d[4]), "+f"(d[5]), "+f"(d[6]), "+f"(d[7]),
+                 "+f"(d[8]), "+f"(d[9]), "+f"(d[10]), "+f"(d[11]), "+f"(d[12]), "+f"(d[13]), "+f"(d[14]), "+f"(d[15])
+               : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "l"(b), "n"(SD));
+}
+// DUKECHRIS #1530 T1's 4x4 register transpose adapted for a 160-key union.
+// Input SW32 [160 keys][32 channels]. Output five SW32 [32 channels][32 keys]
+// panels, each with the PV operand's PERM16 key order. Both occupy 5,120 B.
+// The caller waits for V before entry, then issues the async proxy fence and
+// CTA barrier before reading panel p with desc32(su(sVT8) + 1024*p).
+__device__ __forceinline__ void pairTransposeE8(const uint8_t* sV8, uint8_t* sVT8, int tid) {
+  const uint32_t t = (uint32_t)tid;
+  // One warp covers every channel quartet dg and key pair a. Its sibling
+  // covers the complementary 16-key half. Bits 0..1 rotate the four stores.
+  const uint32_t a = (t >> 3) & 3u, dg = t & 7u, rot = dg & 3u, sw = dg >> 2;
+  const uint32_t halfKey = (sw ^ (t >> 5) ^ dg) & 1u;
+  // 32*(16*halfKey + 2*a + sw) + 4*(dg ^ (4*(a>>1))) in SW32.
+  const uint32_t src = (dg << 2) ^ (t & 16u) ^ ((t & 28u) << 3) ^ (halfKey << 9);
+  // The PRMT selector both undoes the odd/even swap and rotates the group.
+  const uint32_t sel = 0x5140u ^ (dg * 0x1111u);
+  const uint32_t dst = (a << 2) | (((sw ^ (t >> 5)) & 1u) << 4) | (rot << 5) | (dg << 7);
+#pragma unroll 1
+  for (uint32_t panel = t >> 6; panel < 5u; panel += 2u) {
+    const uint8_t* v = sV8 + panel * 1024u;
+    uint8_t* vt = sVT8 + panel * 1024u;
+    const uint32_t r0 = *reinterpret_cast<const uint32_t*>(v + src);
+    const uint32_t r1 = *reinterpret_cast<const uint32_t*>(v + (src ^ 32u));
+    const uint32_t r2 = *reinterpret_cast<const uint32_t*>(v + src + 256u);
+    const uint32_t r3 = *reinterpret_cast<const uint32_t*>(v + (src ^ 32u) + 256u);
+    const uint32_t x0 = prmtB32(r0, r1, sel);
+    const uint32_t x1 = prmtB32(r2, r3, sel);
+    const uint32_t x2 = prmtB32(r0, r1, sel ^ 0x2222u);
+    const uint32_t x3 = prmtB32(r2, r3, sel ^ 0x2222u);
+    *reinterpret_cast<uint32_t*>(vt + dst) = prmtB32(x0, x1, 0x5410u);
+    *reinterpret_cast<uint32_t*>(vt + (dst ^ 32u)) = prmtB32(x0, x1, 0x7632u);
+    *reinterpret_cast<uint32_t*>(vt + (dst ^ 64u)) = prmtB32(x2, x3, 0x5410u);
+    *reinterpret_cast<uint32_t*>(vt + (dst ^ 96u)) = prmtB32(x2, x3, 0x7632u);
+  }
+}
+
 // Native SM90 FP8 atom attention (AF3_ATOM_E8, 8a2 --approx=2 multi-wave): reads 256 B/atom qg8 + 256 B/atom kv8,
 // runs 2x m64n128k32.f16.e4m3.e4m3 QK, transposes 8 KiB sV8 (SW64B) -> sVT8 (SW128B+PERM16),
 // runs 4x m64n64k32.f32.e4m3.e4m3 PV, decodes #815 u8 gate with 0 MUFU.TANH. 24,640 B SMEM.
-template <int LB = 6, bool ORD0 = true, int OPT = 0>
-__global__ void __launch_bounds__(128, LB) atomAttentionWg90E8K(const __grid_constant__ ParamsE8 p) {
+// PAIR packs one head and two subsets into the same block. Both layouts
+// share the softmax, gate, overflow checks and writeback.
+template <bool ORD0, int OPT, bool PAIR>
+__device__ __forceinline__ void atomAttentionWg90E8Body(const ParamsE8& p, const CUtensorMap* mPair) {
 #if defined(__CUDA_ARCH_FEAT_SM90_ALL)
   extern __shared__ __align__(1024) uint8_t smem[];
   const int tid = threadIdx.x;
   const int wiw = tid >> 5, lane = tid & 31, g = lane >> 2, tig = lane & 3;
   const int sample = ORD0 ? (int)blockIdx.y : (int)blockIdx.x;
-  const int ss     = ORD0 ? (p.subsets - 1 - (int)blockIdx.z) : (int)blockIdx.y;
-  const int hBase  = (ORD0 ? (int)blockIdx.x : (int)blockIdx.z) * 2;
-  const int h = hBase + (wiw >> 1);
+  const int slot = ORD0 ? (p.subsets - 1 - (int)blockIdx.z) : (int)blockIdx.y;
+  const int ss = PAIR ? (slot & ~1) + (wiw >> 1) : slot;
+  const int hBase = (ORD0 ? (int)blockIdx.x : (int)blockIdx.z) * 2;
+  const int h = hBase + (PAIR ? (slot & 1) : (wiw >> 1));
   const uint32_t i0 = (uint32_t)(sample * p.subsets + ss) * 32u + (uint32_t)((wiw & 1) * 16 + g);
   uint8_t* sK8  = smem;
   uint8_t* sV8  = smem + 8192;
@@ -950,16 +1014,26 @@ __global__ void __launch_bounds__(128, LB) atomAttentionWg90E8K(const __grid_con
   uint32_t sh[32];
   const uint2* pl2 = reinterpret_cast<const uint2*>(p.plH) + (((size_t)ss * 4 + h) * 32 + (wiw & 1) * 16) * 32 + lane;
 #pragma unroll
-  for (int nt = 0; nt < 16; ++nt) { const uint2 u = __ldg(pl2 + nt * 32); sh[2 * nt] = u.x; sh[2 * nt + 1] = u.y; }
+  for (int nt = 0; nt < 16; ++nt) {
+    // Shared 96 first, then the private 32. Each uint2 spans two query rows.
+    const int col = PAIR && wiw < 2 ? ((nt + 4) & 15) : nt;
+    const uint2 u = __ldg(pl2 + col * 32);
+    sh[2 * nt] = u.x; sh[2 * nt + 1] = u.y;
+  }
   __syncthreads();
   PDL_WAIT();
   PDL_TRIGGER();
   if (tid == 0) {
     const int ks = min(max(ss * 32 + p.kBase, p.kLo), p.kHi);
-    barExpect(bK, 8192);
-    tma3(su(sK8), &p.mKv8, bK, hBase * 32, ks, sample);
-    barExpect(bV, 8192);
-    tma3(su(sV8), &p.mKv8, bV, 128 + hBase * 32, ks, sample);
+    // Thread zero belongs to the first subset. The TMA map ends at the
+    // same live row as the original, preserving signed-window zero fill.
+    constexpr int bytes = PAIR ? 160 * 32 : 128 * 64;
+    const int first = (PAIR ? h : hBase) * 32;
+    const CUtensorMap* map = PAIR ? mPair : &p.mKv8;
+    barExpect(bK, bytes);
+    tma3(su(sK8), map, bK, first, ks, sample);
+    barExpect(bV, bytes);
+    tma3(su(sV8), map, bV, 128 + first, ks, sample);
   }
   {
     const uint8_t* qrow8 = p.qg8 + (size_t)i0 * 256 + h * 32;
@@ -974,19 +1048,37 @@ __global__ void __launch_bounds__(128, LB) atomAttentionWg90E8K(const __grid_con
     const uint32_t uK = su(sK8);
 #pragma unroll
     for (int i = 0; i < 32; ++i) asm volatile("" : "+r"(sh[i]));
+    const uint32_t qa[4] = {qa0, qa1, qa2, qa3};
     wgFence();
-    mmaQK128E8H(sh, a0, desc64(uK + 0));
-    mmaQK128E8H(sh, a1, desc64(uK + 32));
+    if constexpr (PAIR) {
+      mmaQK96E8H(sh, qa, desc32(uK + 32 * 32));
+      mmaQK32E8H(sh + 24, a0, desc32(uK));
+      mmaQK32E8H(sh + 24, a1, desc32(uK + 128 * 32));
+    } else {
+      mmaQK128E8H(sh, a0, desc64(uK + 0));
+      mmaQK128E8H(sh, a1, desc64(uK + 32));
+    }
     wgCommit();
-    if (p.pfGate && wiw < 2 && tig == 0) {
+    const int pfHead = PAIR ? h : hBase;
+    if (p.pfGate && (PAIR || wiw < 2) && tig == 0) {
       asm volatile("prefetch.global.L1 [%0];\n prefetch.global.L1 [%1];\n"
-                   :: "l"(p.qg8 + (size_t)i0 * 256 + 128 + hBase * 32),
-                      "l"(p.qg8 + (size_t)(i0 + 8u) * 256 + 128 + hBase * 32));
+                   :: "l"(p.qg8 + (size_t)i0 * 256 + 128 + pfHead * 32),
+                      "l"(p.qg8 + (size_t)(i0 + 8u) * 256 + 128 + pfHead * 32));
     }
     wgWait0();
   }
 #pragma unroll
   for (int i = 0; i < 32; ++i) asm volatile("" : "+r"(sh[i]));
+  if constexpr (PAIR) {
+    // Restore the first window's original 4 x 32 order before any reduction.
+    if (wiw < 2) {
+#pragma unroll
+      for (int i = 0; i < 8; ++i) {
+        const uint32_t edge = sh[i + 24];
+        sh[i + 24] = sh[i + 16]; sh[i + 16] = sh[i + 8]; sh[i + 8] = sh[i]; sh[i] = edge;
+      }
+    }
+  }
   auto toH2 = [](uint32_t u) -> __half2 { __half2 r; memcpy(&r, &u, 4); return r; };
   uint32_t x0 = sh[0], x1 = sh[1];
 #pragma unroll
@@ -1028,7 +1120,9 @@ __global__ void __launch_bounds__(128, LB) atomAttentionWg90E8K(const __grid_con
   }
   barWait(bV, 0);
   // Transpose sV8 [128 keys][64 d] (SWIZZLE_64B) -> sVT8 [64 d][128 keys] (SWIZZLE_128B + PERM16)
-  if constexpr (OPT >= 1) {
+  if constexpr (PAIR) {
+    pairTransposeE8(sV8, sVT8, tid);
+  } else if constexpr (OPT >= 1) {
     // Bank-conflict-free Solution A: LDS 1-way (was 2-way), STS 1-way (was 8-way), 8192/8192 byte-identical.
     const uint32_t kg = (uint32_t)(lane >> 2), a = (uint32_t)(lane & 3);
     const uint32_t kBase = kg * 16u, sw = kg >> 2;
@@ -1083,12 +1177,33 @@ __global__ void __launch_bounds__(128, LB) atomAttentionWg90E8K(const __grid_con
   asm volatile("fence.proxy.async.shared::cta;\n" ::: "memory");
   __syncthreads();
   const uint32_t uVT = su(sVT8);
-  float o[32];
-  wgFence();
-  mmaPV64E8<0>(o, pa8[0], desc128(uVT + 0));
-  mmaPV64E8<1>(o, pa8[1], desc128(uVT + 32));
-  mmaPV64E8<1>(o, pa8[2], desc128(uVT + 64));
-  mmaPV64E8<1>(o, pa8[3], desc128(uVT + 96));
+  float o[PAIR ? 16 : 32];
+  if constexpr (PAIR) {
+    // Each half sees its own four original panels in order. Zero only the
+    // extra panel. Real masked keys still participate in normalization.
+    uint32_t pv[5][4];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      pv[0][i] = wiw < 2 ? pa8[0][i] : 0u;
+#pragma unroll
+      for (int j = 1; j < 4; ++j) pv[j][i] = wiw < 2 ? pa8[j][i] : pa8[j-1][i];
+      pv[4][i] = wiw < 2 ? 0u : pa8[3][i];
+    }
+#pragma unroll
+    for (int j = 0; j < 5; ++j)
+#pragma unroll
+      for (int i = 0; i < 4; ++i) asm volatile("" : "+r"(pv[j][i]));
+    wgFence();
+    mmaPV32E8<0>(o, pv[0], desc32(uVT));
+#pragma unroll
+    for (int j = 1; j < 5; ++j) mmaPV32E8<1>(o, pv[j], desc32(uVT + j * 1024));
+  } else {
+    wgFence();
+    mmaPV64E8<0>(o, pa8[0], desc128(uVT + 0));
+    mmaPV64E8<1>(o, pa8[1], desc128(uVT + 32));
+    mmaPV64E8<1>(o, pa8[2], desc128(uVT + 64));
+    mmaPV64E8<1>(o, pa8[3], desc128(uVT + 96));
+  }
   wgCommit();
   uint16_t ga8[4], gb8[4];
   const uint8_t* grow = p.qg8 + (size_t)i0 * 256 + 128 + h * 32 + tig * 2;
@@ -1109,8 +1224,8 @@ __global__ void __launch_bounds__(128, LB) atomAttentionWg90E8K(const __grid_con
   }
   wgWait0();
 #pragma unroll
-  for (int i = 0; i < 32; ++i) asm volatile("" : "+f"(o[i]));
-  const bool topH = (wiw < 2);
+  for (int i = 0; i < (PAIR ? 16 : 32); ++i) asm volatile("" : "+f"(o[i]));
+  const bool topH = PAIR || (wiw < 2);
   uint32_t lo[4], hi[4];
   uint32_t ovfBits = 0u;
 #pragma unroll
@@ -1132,6 +1247,25 @@ __global__ void __launch_bounds__(128, LB) atomAttentionWg90E8K(const __grid_con
   const uint8_t* rp = sOut + g * 64 + (tig ^ ((g >> 1) & 3)) * 16;
   *reinterpret_cast<uint4*>(p.out + (size_t)i0 * 128 + h * 32 + tig * 8) = *reinterpret_cast<const uint4*>(rp);
   *reinterpret_cast<uint4*>(p.out + (size_t)(i0 + 8u) * 128 + h * 32 + tig * 8) = *reinterpret_cast<const uint4*>(rp + 512);
+#endif
+}
+template <int LB = 6, bool ORD0 = true, int OPT = 0>
+__global__ void __launch_bounds__(128, LB) atomAttentionWg90E8K(const __grid_constant__ ParamsE8 p) {
+  atomAttentionWg90E8Body<ORD0, OPT, false>(p, nullptr);
+}
+// Remap the original four blocks per subset pair to four heads. Both
+// partners evaluate the same guard. A partial overlap or odd tail uses T1.
+template <int LB = 6, bool ORD0 = true>
+__global__ void __launch_bounds__(128, LB) atomAttentionWg90E8PairK(
+    const __grid_constant__ ParamsE8 p, const __grid_constant__ CUtensorMap mPair) {
+#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+  const int s = (ORD0 ? (p.subsets - 1 - (int)blockIdx.z) : (int)blockIdx.y) & ~1;
+  const int left = min(max(s * 32 + p.kBase, p.kLo), p.kHi);
+  const int right = min(max((s + 1) * 32 + p.kBase, p.kLo), p.kHi);
+  if (s + 1 < p.subsets && right - left == 32)
+    atomAttentionWg90E8Body<ORD0, 1, true>(p, &mPair);
+  else
+    atomAttentionWg90E8Body<ORD0, 1, false>(p, nullptr);
 #endif
 }
 // Bank-conflict-free SMEM E4M3 (8 KiB SWIZZLE_64B, 128x64) -> FP16 (16 KiB SWIZZLE_128B, 128x64) decode for 16a2 WGMMA.
@@ -2408,6 +2542,10 @@ void crossAttentionBlockT(float* actAll, const AtomStep& st, const AtomBlockCach
           wp8.pfGate = wgPfEnv ? 1 : 0;
           fl90::PV_HACC_USED = true;
           static const int kdaAtt = getenv("AF3_ATOM_KDA_ATT") ? atoi(getenv("AF3_ATOM_KDA_ATT")) : 0;
+          static const bool pairE8 = [] {
+            const char* v = getenv("AF3_ATOM_E8_PAIR");
+            return v && v[0] == '1' && v[1] == 0;
+          }();
           if (!fp8TriHopper()) {
             if (wgUseOrd0)
               pdlLaunch(atomwg::atomAttentionWg90E8Dec16K<6, true>,
@@ -2415,6 +2553,17 @@ void crossAttentionBlockT(float* actAll, const AtomStep& st, const AtomBlockCach
             else
               pdlLaunch(atomwg::atomAttentionWg90E8Dec16K<6, false>,
                         dim3((unsigned)NS, (unsigned)subs, 2u), dim3(128), (size_t)(32768 + 64), wp8);
+          } else if (pairE8 && kdaAtt == 1 && wantWgE8 && subs >= 2 && !ATOM_TOMA_OVR &&
+                     !lfmath::allowToma() && !lfmath::allowSpatt()) {
+            const auto mPair = tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_UINT8, reinterpret_cast<uint8_t*>(kvAtomAll),
+                                           {256, (uint64_t)wgPlan.rows, (uint64_t)NS},
+                                           {256, (uint64_t)q1 * 256}, {32, 160, 1}, CU_TENSOR_MAP_SWIZZLE_32B);
+            if (wgUseOrd0)
+              pdlLaunch(atomwg::atomAttentionWg90E8PairK<6, true>,
+                        dim3(2u, (unsigned)NS, (unsigned)subs), dim3(128), (size_t)(24576 + 64), wp8, mPair);
+            else
+              pdlLaunch(atomwg::atomAttentionWg90E8PairK<6, false>,
+                        dim3((unsigned)NS, (unsigned)subs, 2u), dim3(128), (size_t)(24576 + 64), wp8, mPair);
           } else if (wgUseOrd0)
             pdlLaunch(kdaAtt >= 2 ? atomwg::atomAttentionWg90E8K<6, true, 2>
                     : kdaAtt == 1 ? atomwg::atomAttentionWg90E8K<6, true, 1>
