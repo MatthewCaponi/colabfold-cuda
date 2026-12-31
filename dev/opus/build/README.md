@@ -98,16 +98,23 @@ not make a kernel safe at the new size.
 
 ## Probe native E8 atom attention
 
-Run this before and after a body edit to `atomwg::atomAttentionWg90E8K` in
-`af3/src/atom.cuh`. Choose either or both orders to compare registers, spills
-and static instructions. Use the same tools as for `check-launchers.py --compile`
-with the cuBLAS headers installed. No GPU or split is needed.
+Use `atomAttentionWg90E8K<6,ORD0,KDA>` to compare registers, spills and static
+instructions for either grid order. Set each flag to `true` or `false`.
+The native E8 launcher normally selects `KDA=true` for the bank-conflict-free
+V transpose. The two-argument probe keeps the C++ default of `KDA=false`,
+the rollback used with `AF3_ATOM_KDA_ATT=0`. The probe takes its selection
+from the label alone.
+
+Compare both transposes in both orders with the same tools as for
+`check-launchers.py --compile` and the cuBLAS headers. No GPU or split is needed.
 
 ```bash
 tools=dev/opus/build
 python3 -B "$tools/warp-quick.py" --src "$PWD" --sass \
-  --probe 'atomAttentionWg90E8K<6,true>' \
-  --probe 'atomAttentionWg90E8K<6,false>'
+  --probe 'atomAttentionWg90E8K<6,true,true>' \
+  --probe 'atomAttentionWg90E8K<6,true,false>' \
+  --probe 'atomAttentionWg90E8K<6,false,true>' \
+  --probe 'atomAttentionWg90E8K<6,false,false>'
 ```
 
 Each temporary object has its own `fl90::LF_FL_PVOVF` for the direct overflow

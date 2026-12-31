@@ -1771,9 +1771,9 @@ def atom_e8_probe(files):
     helpers = s[start:half] + s[params:a]
     require("__global__" not in helpers, "Unexpected kernel in atomwg helpers")
     require(
-        s[a:b].strip() == "template <int LB = 6, bool ORD0 = true>\n"
+        s[a:b].strip() == "template <int LB = 6, bool ORD0 = true, bool KDA = false>\n"
         "__global__ void __launch_bounds__(128, LB) atomAttentionWg90E8K(const __grid_constant__ ParamsE8 p)",
-        "Expected the fixed two-argument native E8 signature. Use a full split for template changes.",
+        "Expected the native E8 signature with KDA defaulting to false. Use a full split for template changes.",
     )
     check_single_body(s[b:end], ATOM_E8)
     # This object is discarded. Keep the direct overflow write used in the main module.
@@ -1829,8 +1829,8 @@ def probe_specs(files, active, labels):
                 params = "const __grid_constant__ AtomAttTmaP"
             elif k == ATOM_E8:
                 require(
-                    n == "atom" and m[2] in ("6,true", "6,false"),
-                    "Native E8 probes support only <6,true> and <6,false>",
+                    n == "atom" and re.fullmatch(r"6,(?:true|false)(?:,(?:true|false))?", m[2]) is not None,
+                    "Native E8 probes require <6,ORD0> or <6,ORD0,KDA> with true or false for each flag",
                 )
                 name = "atomwg::" + name
                 params = "const __grid_constant__ atomwg::ParamsE8"
