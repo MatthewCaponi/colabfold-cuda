@@ -1,0 +1,237 @@
+row_src.cuh(913): warning #177-D: variable "EXP_FMA" was declared but never referenced
+    constexpr int EXP_FMA = EXPF % 100; constexpr bool FZ = EXPF >= 100;
+                  ^
+          detected during instantiation of "void test::reader<init>(test::State &, int) [with init=true]" at line 89 of producer.cu
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+row_src.cuh(913): warning #177-D: variable "FZ" was declared but never referenced
+    constexpr int EXP_FMA = EXPF % 100; constexpr bool FZ = EXPF >= 100;
+                                                       ^
+          detected during instantiation of "void test::reader<init>(test::State &, int) [with init=true]" at line 89 of producer.cu
+
+row_src.cuh(915): warning #177-D: variable "LIST" was declared but never referenced
+    constexpr bool LIST = (EXPF >= 300);
+                   ^
+          detected during instantiation of "void test::reader<init>(test::State &, int) [with init=true]" at line 89 of producer.cu
+
+row_src.cuh(917): warning #177-D: variable "HOIST_U" was declared but never referenced
+    constexpr bool HOIST_U = SPARSE && (!PV8 || V8T);
+                   ^
+          detected during instantiation of "void test::reader<init>(test::State &, int) [with init=true]" at line 89 of producer.cu
+
+row_src.cuh(2346): warning #177-D: variable "EXP_FMA" was declared but never referenced
+    constexpr int EXP_FMA = EXPF % 100; constexpr bool FZ = EXPF >= 100;
+                  ^
+          detected during instantiation of "void test::reader<init>(test::State &, int) [with init=true]" at line 89 of producer.cu
+
+row_src.cuh(2346): warning #177-D: variable "FZ" was declared but never referenced
+    constexpr int EXP_FMA = EXPF % 100; constexpr bool FZ = EXPF >= 100;
+                                                       ^
+          detected during instantiation of "void test::reader<init>(test::State &, int) [with init=true]" at line 89 of producer.cu
+
+row_src.cuh(2348): warning #177-D: variable "LIST" was declared but never referenced
+    constexpr bool LIST = (EXPF >= 300);
+                   ^
+          detected during instantiation of "void test::reader<init>(test::State &, int) [with init=true]" at line 89 of producer.cu
+
+row_src.cuh(2350): warning #177-D: variable "HOIST_U" was declared but never referenced
+    constexpr bool HOIST_U = SPARSE && (!PV8 || V8T);
+                   ^
+          detected during instantiation of "void test::reader<init>(test::State &, int) [with init=true]" at line 89 of producer.cu
+
+candidate.cuh(109): warning #177-D: variable "y2" was declared but never referenced
+      uint8_t *y0=sm+wg*24576,*y1=y0+8192,*y2=y1+8192;
+                                           ^
+          detected during:
+            instantiation of "void test::bench<PM,PK,init>(test::State &, int) [with PM=3, PK=false, init=true]" at line 171 of producer.cu
+            instantiation of "void test::run<PM,PK>(int, int, int, int) [with PM=3, PK=false]" at line 219 of producer.cu
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+ptxas info    : 25 bytes gmem
+ptxas info    : Compiling entry function '_ZN4test6verifyEPKhS1_iiibPj' for 'sm_90a'
+ptxas info    : Function properties for _ZN4test6verifyEPKhS1_iiibPj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 0 barriers
+ptxas info    : Compile time = 1.425 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail20goutTrans3TinE8KBothILb0ELb0ELb0ELb0EEEvNS_14ParamsGT3TinB8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail20goutTrans3TinE8KBothILb0ELb0ELb0ELb0EEEvNS_14ParamsGT3TinB8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 6.539 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail20goutTrans3TinE8KBothILb0ELb1ELb0ELb0EEEvNS_14ParamsGT3TinB8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail20goutTrans3TinE8KBothILb0ELb1ELb0ELb0EEEvNS_14ParamsGT3TinB8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 6.295 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail20goutTrans3TinE8KBothILb1ELb0ELb0ELb0EEEvNS_14ParamsGT3TinB8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail20goutTrans3TinE8KBothILb1ELb0ELb0ELb0EEEvNS_14ParamsGT3TinB8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 6.354 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail20goutTrans3TinE8KBothILb1ELb1ELb0ELb0EEEvNS_14ParamsGT3TinB8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail20goutTrans3TinE8KBothILb1ELb1ELb0ELb0EEEvNS_14ParamsGT3TinB8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 6.592 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail23goutTrans3TinE8KBothOptILb0ELb0ELb0EEEvNS_14ParamsGT3TinB8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail23goutTrans3TinE8KBothOptILb0ELb0ELb0EEEvNS_14ParamsGT3TinB8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 8.974 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail23goutTrans3TinE8KBothOptILb0ELb1ELb0EEEvNS_14ParamsGT3TinB8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail23goutTrans3TinE8KBothOptILb0ELb1ELb0EEEvNS_14ParamsGT3TinB8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 9.077 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail23goutTrans3TinE8KBothOptILb1ELb0ELb0EEEvNS_14ParamsGT3TinB8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail23goutTrans3TinE8KBothOptILb1ELb0ELb0EEEvNS_14ParamsGT3TinB8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 9.150 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail23goutTrans3TinE8KBothOptILb1ELb1ELb0EEEvNS_14ParamsGT3TinB8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail23goutTrans3TinE8KBothOptILb1ELb1ELb0EEEvNS_14ParamsGT3TinB8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 9.319 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail20goutTrans3TinE8KBothILb0ELb0ELb0ELb1EEEvNS_14ParamsGT3TinB8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail20goutTrans3TinE8KBothILb0ELb0ELb0ELb1EEEvNS_14ParamsGT3TinB8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 7.882 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail20goutTrans3TinE8KBothILb0ELb1ELb0ELb1EEEvNS_14ParamsGT3TinB8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail20goutTrans3TinE8KBothILb0ELb1ELb0ELb1EEEvNS_14ParamsGT3TinB8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 8.056 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail20goutTrans3TinE8KBothILb1ELb0ELb0ELb1EEEvNS_14ParamsGT3TinB8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail20goutTrans3TinE8KBothILb1ELb0ELb0ELb1EEEvNS_14ParamsGT3TinB8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 8.006 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail20goutTrans3TinE8KBothILb1ELb1ELb0ELb1EEEvNS_14ParamsGT3TinB8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail20goutTrans3TinE8KBothILb1ELb1ELb0ELb1EEEvNS_14ParamsGT3TinB8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 8.182 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail16goutTrans3K8BothILb0ELb0ELb0EEEvNS_11ParamsGT3B8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail16goutTrans3K8BothILb0ELb0ELb0EEEvNS_11ParamsGT3B8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 4.674 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail16goutTrans3K8BothILb1ELb0ELb0EEEvNS_11ParamsGT3B8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail16goutTrans3K8BothILb1ELb0ELb0EEEvNS_11ParamsGT3B8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 5.425 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail16goutTrans3K8BothILb0ELb0ELb1EEEvNS_11ParamsGT3B8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail16goutTrans3K8BothILb0ELb0ELb1EEEvNS_11ParamsGT3B8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 6.160 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail16goutTrans3K8BothILb1ELb0ELb1EEEvNS_11ParamsGT3B8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail16goutTrans3K8BothILb1ELb0ELb1EEEvNS_11ParamsGT3B8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 6.838 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail14ginColOnly90K8ILb0ELb0EEEvNS_9ParamsGC8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail14ginColOnly90K8ILb0ELb0EEEvNS_9ParamsGC8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 4.689 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail14ginColOnly90K8ILb1ELb0EEEvNS_9ParamsGC8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail14ginColOnly90K8ILb1ELb0EEEvNS_9ParamsGC8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 127 registers, used 16 barriers
+ptxas info    : Compile time = 3.798 ms
+ptxas info    : Compiling entry function '_ZN10rowcol8_906detail14ginColOnly90K8ILb1ELb1EEEvNS_9ParamsGC8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN10rowcol8_906detail14ginColOnly90K8ILb1ELb1EEEvNS_9ParamsGC8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 5.040 ms
+ptxas info    : Compiling entry function '_ZN6tout9010toutGin90KILb1ELb1ELi3ELb1ELb1ELi2ELb0ELb1ELi3ELi2ELb0ELb0ELb1ELb0ELb0ELi3EEEvNS_8ParamsTGE' for 'sm_90a'
+ptxas info    : Function properties for _ZN6tout9010toutGin90KILb1ELb1ELi3ELb1ELb1ELi2ELb0ELb1ELi3ELi2ELb0ELb0ELb1ELb0ELb0ELi3EEEvNS_8ParamsTGE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 167 registers, used 16 barriers
+ptxas info    : Compile time = 6.129 ms
+ptxas info    : Compiling entry function '_ZN6tout9010toutGin90KILb1ELb1ELi3ELb1ELb1ELi2ELb0ELb1ELi3ELi2ELb0ELb0ELb1ELb0ELb1ELi3EEEvNS_8ParamsTGE' for 'sm_90a'
+ptxas info    : Function properties for _ZN6tout9010toutGin90KILb1ELb1ELi3ELb1ELb1ELi2ELb0ELb1ELi3ELi2ELb0ELb0ELb1ELb0ELb1ELi3EEEvNS_8ParamsTGE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 168 registers, used 16 barriers
+ptxas info    : Compile time = 5.818 ms
+ptxas info    : Compiling entry function '_ZN6tout9010toutGin90KILb1ELb1ELi3ELb1ELb1ELi2ELb0ELb1ELi3ELi3ELb0ELb0ELb1ELb0ELb1ELi3EEEvNS_8ParamsTGE' for 'sm_90a'
+ptxas info    : Function properties for _ZN6tout9010toutGin90KILb1ELb1ELi3ELb1ELb1ELi2ELb0ELb1ELi3ELi3ELb0ELb0ELb1ELb0ELb1ELi3EEEvNS_8ParamsTGE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 168 registers, used 16 barriers
+ptxas info    : Compile time = 5.902 ms
+ptxas info    : Compiling entry function '_ZN6tout9010toutGin90KILb1ELb1ELi3ELb1ELb1ELi2ELb0ELb1ELi3ELi3ELb0ELb0ELb1ELb0ELb0ELi3EEEvNS_8ParamsTGE' for 'sm_90a'
+ptxas info    : Function properties for _ZN6tout9010toutGin90KILb1ELb1ELi3ELb1ELb1ELi2ELb0ELb1ELi3ELi3ELb0ELb0ELb1ELb0ELb0ELi3EEEvNS_8ParamsTGE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 167 registers, used 16 barriers
+ptxas info    : Compile time = 6.085 ms
+ptxas info    : Compiling entry function '_ZN6tout9011toutAbsMaxKEPK6__halfiPj' for 'sm_90a'
+ptxas info    : Function properties for _ZN6tout9011toutAbsMaxKEPK6__halfiPj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 13 registers, used 0 barriers
+ptxas info    : Compile time = 0.263 ms
+ptxas info    : Compiling entry function '_ZN6tout9011toutPackE8KEPK6__halfPhfi' for 'sm_90a'
+ptxas info    : Function properties for _ZN6tout9011toutPackE8KEPK6__halfPhfi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 0 barriers
+ptxas info    : Compile time = 0.252 ms
+ptxas info    : Compiling entry function '_ZN6tout907foldLnKEPK6__halfPKfS4_S4_PS0_Pfi' for 'sm_90a'
+ptxas info    : Function properties for _ZN6tout907foldLnKEPK6__halfPKfS4_S4_PS0_Pfi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 17 registers, used 1 barriers, 1024 bytes smem
+ptxas info    : Compile time = 0.383 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row6stripKILi48ELb1ELi124ELb1ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row6stripKILi48ELb1ELi124ELb1ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 9.339 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row16streamRows8_4x4KILi48ELb1ELi124ELb1ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row16streamRows8_4x4KILi48ELb1ELi124ELb1ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 8.977 ms
+ptxas info    : Compiling entry function '_Z4bothILi2ELb0ELb0EEvN6tout908ParamsTGEN10rowcol8_909ParamsGC8E6Mapped' for 'sm_90a'
+ptxas info    : Function properties for _Z4bothILi2ELb0ELb0EEvN6tout908ParamsTGEN10rowcol8_909ParamsGC8E6Mapped
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 8.718 ms
+ptxas info    : Compiling entry function '_Z4bothILi2ELb0ELb1EEvN6tout908ParamsTGEN10rowcol8_909ParamsGC8E6Mapped' for 'sm_90a'
+ptxas info    : Function properties for _Z4bothILi2ELb0ELb1EEvN6tout908ParamsTGEN10rowcol8_909ParamsGC8E6Mapped
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 8.577 ms
+ptxas info    : Compiling entry function '_Z4bothILi2ELb1ELb0EEvN6tout908ParamsTGEN10rowcol8_909ParamsGC8E6Mapped' for 'sm_90a'
+ptxas info    : Function properties for _Z4bothILi2ELb1ELb0EEvN6tout908ParamsTGEN10rowcol8_909ParamsGC8E6Mapped
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 8.615 ms
+ptxas info    : Compiling entry function '_Z4bothILi2ELb1ELb1EEvN6tout908ParamsTGEN10rowcol8_909ParamsGC8E6Mapped' for 'sm_90a'
+ptxas info    : Function properties for _Z4bothILi2ELb1ELb1EEvN6tout908ParamsTGEN10rowcol8_909ParamsGC8E6Mapped
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 8.586 ms
+ptxas info    : Compiling entry function '_Z4bothILi3ELb1ELb0EEvN6tout908ParamsTGEN10rowcol8_909ParamsGC8E6Mapped' for 'sm_90a'
+ptxas info    : Function properties for _Z4bothILi3ELb1ELb0EEvN6tout908ParamsTGEN10rowcol8_909ParamsGC8E6Mapped
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 8.603 ms
+ptxas info    : Compiling entry function '_Z4bothILi3ELb1ELb1EEvN6tout908ParamsTGEN10rowcol8_909ParamsGC8E6Mapped' for 'sm_90a'
+ptxas info    : Function properties for _Z4bothILi3ELb1ELb1EEvN6tout908ParamsTGEN10rowcol8_909ParamsGC8E6Mapped
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 8.703 ms
+ptxas info    : Compiling entry function '_Z4bothILi3ELb0ELb0EEvN6tout908ParamsTGEN10rowcol8_909ParamsGC8E6Mapped' for 'sm_90a'
+ptxas info    : Function properties for _Z4bothILi3ELb0ELb0EEvN6tout908ParamsTGEN10rowcol8_909ParamsGC8E6Mapped
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 8.703 ms
+ptxas info    : Compiling entry function '_Z4bothILi3ELb0ELb1EEvN6tout908ParamsTGEN10rowcol8_909ParamsGC8E6Mapped' for 'sm_90a'
+ptxas info    : Function properties for _Z4bothILi3ELb0ELb1EEvN6tout908ParamsTGEN10rowcol8_909ParamsGC8E6Mapped
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 128 registers, used 16 barriers
+ptxas info    : Compile time = 8.631 ms

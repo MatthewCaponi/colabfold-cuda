@@ -1,0 +1,38 @@
+producer n=800 pm=3 seed=1442 checked=679116800
+n=800 arm=0 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+n=800 arm=0 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+n=800 arm=1 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+n=800 arm=2 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+producer n=1000 pm=3 seed=1442 checked=1052672000
+n=1000 arm=0 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+BT=1 arm=0 diff 0 NaN 0 nonzero 128000000
+n=1000 arm=0 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+BT=1 arm=0 diff 0 NaN 0 nonzero 128000000
+n=1000 arm=1 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+BT=1 arm=1 diff 0 NaN 0 nonzero 128000000
+n=1000 arm=2 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+BT=1 arm=2 diff 0 NaN 0 nonzero 128000000
+producer n=1200 pm=3 seed=1442 checked=1507737600
+n=1200 arm=0 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+n=1200 arm=0 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+n=1200 arm=1 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+n=1200 arm=2 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+producer n=1200 pm=2 seed=1442 checked=1507737600
+n=1200 arm=0 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+n=1200 arm=0 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+n=1200 arm=1 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+n=1200 arm=2 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+producer n=1000 pm=2 seed=1442 checked=1052672000
+n=1000 arm=0 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+BT=1 arm=0 diff 0 NaN 0 nonzero 128000000
+n=1000 arm=0 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+BT=1 arm=0 diff 0 NaN 0 nonzero 128000000
+n=1000 arm=1 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+BT=1 arm=1 diff 0 NaN 0 nonzero 128000000
+n=1000 arm=2 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+BT=1 arm=2 diff 0 NaN 0 nonzero 128000000
+producer n=800 pm=2 seed=1442 checked=679116800
+n=800 arm=0 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+n=800 arm=0 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+n=800 arm=1 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
+n=800 arm=2 delta pair 0 row QKVB 0 0 0 0 col QKVB 0 0 0 0 ovf 0
