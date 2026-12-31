@@ -1,0 +1,272 @@
+// Synthetic dense E8 T1 vs paired test. Source atom.cuh blob @BLOB@.
+@HELPERS@
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+static void fail(const char* msg) { fprintf(stderr, "FAIL %s\n", msg); exit(1); }
+static void checkCuda(cudaError_t e, const char* expr, int line) {
+  if (e != cudaSuccess) {
+    fprintf(stderr, "FAIL line %d %s: %s\n", line, expr, cudaGetErrorString(e));
+    exit(2);
+  }
+}
+#define CK(x) checkCuda((x), #x, __LINE__)
+#define LF_TLS thread_local
+static void lfExit(int e) { exit(e); }
+namespace tc5a {
+@ENCODER@
+}
+
+struct HostInputs {
+  const int* h_q2kIdx;
+  const float* h_q2kMask;
+  const int* i(const char*) const { return h_q2kIdx; }
+  const float* f(const char*) const { return h_q2kMask; }
+};
+static HostInputs M{};
+static const HostInputs* ATOM_TOMA_OVR = nullptr;
+@KERNELS@
+@PACKER@
+
+template <typename T> struct Device {
+  T* ptr = nullptr;
+  explicit Device(size_t n) { CK(cudaMalloc(&ptr, n * sizeof(T))); }
+  explicit Device(const std::vector<T>& src) : Device(src.size()) {
+    CK(cudaMemcpy(ptr, src.data(), src.size() * sizeof(T), cudaMemcpyHostToDevice));
+  }
+  ~Device() { CK(cudaFree(ptr)); }
+  Device(const Device&) = delete;
+  Device& operator=(const Device&) = delete;
+};
+
+struct Rng {
+  uint32_t x;
+  uint32_t next() { x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x; }
+  uint8_t fp8(int low, int n) {
+    uint32_t u = next();
+    return (u & 128) | (low + ((u >> 8) % n));
+  }
+};
+
+struct Output {
+  static constexpr size_t guard = 128; // 256 bytes per side
+  size_t n;
+  Device<uint16_t> mem;
+  uint8_t fill;
+  Output(size_t n_, uint8_t fill_) : n(n_), mem(n + 2*guard), fill(fill_) {}
+  half* ptr() { return reinterpret_cast<half*>(mem.ptr + guard); }
+  void clear() { CK(cudaMemset(mem.ptr, fill, (n + 2*guard)*2)); }
+  std::vector<uint16_t> get(const char* tag) {
+    std::vector<uint16_t> raw(n + 2*guard);
+    CK(cudaMemcpy(raw.data(), mem.ptr, raw.size()*2, cudaMemcpyDeviceToHost));
+    uint16_t canary = fill * 0x101u;
+    for (size_t i = 0; i < guard; ++i) {
+      if (raw[i] != canary || raw[n + guard + i] != canary) {
+        fprintf(stderr, "FAIL %s guard[%zu] left=%04x right=%04x expected=%04x\n",
+                tag, i, raw[i], raw[n + guard + i], canary);
+        exit(3);
+      }
+    }
+    size_t nonzero = 0;
+    for (size_t i = 0; i < n; ++i) {
+      uint16_t val = raw[guard + i];
+      if ((val & 0x7c00u) == 0x7c00u) {
+        fprintf(stderr, "FAIL %s non-finite or unwritten out[%zu]=%04x\n", tag, i, val);
+        exit(3);
+      }
+      nonzero += (val & 0x7fffu) != 0;
+    }
+    if (!nonzero) fail("all-zero output");
+    return {raw.begin()+guard, raw.end()-guard};
+  }
+};
+static void same(const std::vector<uint16_t>& a, const std::vector<uint16_t>& b, int subs, const char* tag) {
+  if (a.size() != b.size()) fail("wrong output size");
+  if (memcmp(a.data(), b.data(), a.size()*2) == 0) return;
+  size_t count = 0;
+  for (size_t i = 0; i < a.size(); ++i) if (a[i] != b[i]) {
+    if (count++ < 5)
+      fprintf(stderr, "DIFF %s sample=%zu subset=%zu q=%zu h=%zu d=%zu expected=%04x actual=%04x\n",
+              tag, i/4096/subs, i/4096%subs, i/128%32, i/32%4, i%32, a[i], b[i]);
+  }
+  fprintf(stderr, "FAIL %s different=%zu total=%zu\n", tag, count, a.size());
+  exit(4);
+}
+
+static void launch(bool pair, bool ord0, const atomwg::ParamsE8& p, const CUtensorMap& map, int ns) {
+  dim3 grid = ord0 ? dim3(2, ns, p.subsets) : dim3(ns, p.subsets, 2);
+  constexpr unsigned smem = 24576 + 64;
+  if (pair) {
+    if (ord0) atomwg::atomAttentionWg90E8PairK<6,true><<<grid,128,smem>>>(p,map);
+    else      atomwg::atomAttentionWg90E8PairK<6,false><<<grid,128,smem>>>(p,map);
+  } else {
+    if (ord0) atomwg::atomAttentionWg90E8K<6,true,1><<<grid,128,smem>>>(p);
+    else      atomwg::atomAttentionWg90E8K<6,false,1><<<grid,128,smem>>>(p);
+  }
+}
+static void overflowCheck() {
+  unsigned v = 0;
+  CK(cudaMemcpyFromSymbol(&v, fl90::LF_FL_PVOVF, sizeof v));
+  if (v) fail("PV overflow flag set");
+}
+
+struct Case {
+  const char* name;
+  int subs, ns, pad;
+  bool clamp, timed;
+  int base = -48;   // signed plans may use different starts
+  int pattern = 0;  // 1 = tied scores, 2 = large logits
+};
+
+static void run(Case c, int rounds, int reps, uint32_t seed) {
+  const int subs = c.subs, NS = c.ns, q1 = subs*32, rows = q1-c.pad;
+  const size_t totalRows = (size_t)NS*q1;
+  std::vector<int> starts(subs), ids(subs*128);
+  std::vector<float> mask(subs*128), query(q1, 1.f);
+  for (int i = rows; i < q1; ++i) query[i] = 0.f;
+  for (int s = 0; s < subs; ++s) {
+    int k = s*32 + c.base;
+    starts[s] = c.clamp ? std::min(std::max(0,k),rows-128) : k;
+    for (int j = 0; j < 128; ++j) {
+      int row = starts[s]+j, idx = s*128+j;
+      bool live = row >= 0 && row < rows;
+      ids[idx] = live ? row : -1;
+      mask[idx] = live ? 1.f : 0.f;
+    }
+  }
+  M = {ids.data(),mask.data()};
+  const auto wgPlan = atomwg::plan(subs,128,32,q1);
+  if (!wgPlan.ok || wgPlan.rows != rows || wgPlan.kBase != c.base) fail("native planner rejected case");
+  int paired = 0;
+  for (int s = 0; s < subs; ++s) {
+    if (starts[s] != std::min(std::max(s*32+wgPlan.kBase,wgPlan.kLo),wgPlan.kHi))
+      fail("native plan mismatch");
+    if (!(s&1) && s+1 < subs && starts[s+1]-starts[s] == 32) paired += 2;
+  }
+  if (c.timed && !paired) fail("timed case has no paired path");
+  printf("CASE %s subs=%d samples=%d rows=%d base=%d clamp=%d paired_subsets=%d fallback_subsets=%d seed=%u\n",
+         c.name,subs,NS,rows,c.base,c.clamp,paired,subs-paired,seed);
+  Rng rng{seed};
+  Device<uint8_t> kv(totalRows*256), qgate(totalRows*256);
+  Device<half> packed((size_t)subs*4*32*128);
+  {
+    std::vector<uint8_t> x(totalRows*256), y(totalRows*256);
+    for (size_t r=0; r<totalRows; ++r) {
+      bool live = int(r%q1)<rows;
+      for (int j=0; j<128; ++j) {
+        size_t t=r*256+j;
+        x[t] = c.pattern==1 ? (rng.next() & 128) : rng.fp8(16,36);
+        x[t+128] = rng.next() & 255;
+        y[t] = live ? rng.fp8(20,40) : 0x7f;
+        y[t+128] = live ? rng.fp8(16,56) : 0x7f;
+      }
+    }
+    CK(cudaMemcpy(qgate.ptr,x.data(),x.size(),cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(kv.ptr,y.data(),y.size(),cudaMemcpyHostToDevice));
+    std::vector<float> logits((size_t)subs*4*32*128);
+    for (float& z: logits) z = c.pattern==1 ? 0.f : (int(rng.next()%1025)-512)*(c.pattern==2 ? 0.125f : 0.005859375f);
+    Device<float> dLogits(logits), dQuery(query), dMask(mask);
+    packAtomPairLogitsMMAK_H2<<<unsigned(logits.size()/4/256),256>>>(
+        dLogits.ptr,dQuery.ptr,dMask.ptr,reinterpret_cast<uint2*>(packed.ptr),subs,4,true);
+    CK(cudaGetLastError());
+    CK(cudaDeviceSynchronize());
+  }
+  Output a(totalRows*128,0x7f), b(totalRows*128,0xff);
+  auto kvAtomAll = kv.ptr;
+  auto qg = qgate.ptr;
+  auto plH = packed.ptr;
+  auto gathered = a.ptr();
+  const float outScale = c.pattern==2 ? 2.f : 1.f;
+  @MAPS@
+  std::vector<uint16_t> ref;
+  for (int pf : {1,0}) for (int ord : {1,0}) {
+    printf("CHECK %s pf=%d ord0=%d\n", c.name,pf,ord);
+    unsigned zero = 0;
+    CK(cudaMemcpyToSymbol(fl90::LF_FL_PVOVF,&zero,sizeof zero));
+    wp8.pfGate=pf;
+    auto candidate = wp8;
+    candidate.out=b.ptr();
+    a.clear(); b.clear();
+    auto go = [&](bool pair) { launch(pair,ord,pair ? candidate : wp8,mPair,NS); };
+    go(false); go(true);
+    CK(cudaGetLastError());
+    CK(cudaDeviceSynchronize());
+    overflowCheck();
+    auto av=a.get("T1"), bv=b.get("pair");
+    same(av,bv,subs,"T1/pair");
+    if (ref.empty()) ref=av;
+    else same(ref,av,subs,"cross-order/prefetch");
+    if (c.timed && rounds) {
+      a.clear(); b.clear();
+      for (int i=0;i<24;++i) { go(false); go(true); }
+      CK(cudaGetLastError());
+      CK(cudaDeviceSynchronize());
+      cudaEvent_t mark[5];
+      for (auto& event : mark) CK(cudaEventCreate(&event));
+      for (int r=0; r<rounds; ++r) {
+        // Each arm uses each output address equally across four rounds.
+        wp8.out = (r&2) ? b.ptr() : a.ptr();
+        candidate.out = (r&2) ? a.ptr() : b.ptr();
+        CK(cudaEventRecord(mark[0]));
+        for (int j=0;j<4;++j) {
+          const bool pair = ((j==1 || j==2) != bool(r&1));
+          for (int k=0; k<reps; ++k) go(pair);
+          CK(cudaEventRecord(mark[j+1]));
+        }
+        CK(cudaGetLastError());
+        CK(cudaEventSynchronize(mark[4]));
+        printf("TIME,%s,%d,%d,%d,%d,%d,%s,%d",c.name,subs,NS,pf,ord,r,(r&1)?"BAAB":"ABBA",reps);
+        for (int j=0;j<4;++j) {
+          float ms=0;
+          CK(cudaEventElapsedTime(&ms,mark[j],mark[j+1]));
+          if (!(ms > 0)) fail("timer did not advance");
+          printf(",%.6f",1000.0*ms/reps);
+        }
+        printf("\n");
+      }
+      for (auto event : mark) CK(cudaEventDestroy(event));
+      wp8.out=a.ptr();
+      overflowCheck();
+      same(ref,a.get("timed a"),subs,"timed buffer A");
+      same(ref,b.get("timed b"),subs,"timed buffer B");
+    }
+    printf("PASS %s pf=%d ord0=%d bytes=%zu guards=both overflow=0\n",c.name,pf,ord,ref.size()*2);
+  }
+}
+
+int main(int argc, char** argv) {
+  setvbuf(stdout,nullptr,_IONBF,0);
+  int rounds=argc>1 ? atoi(argv[1]) : 12;
+  int reps=argc>2 ? atoi(argv[2]) : 32;
+  uint32_t seed=argc>3 ? uint32_t(strtoul(argv[3],nullptr,0)) : 0x63e8931du;
+  if (argc>4 || rounds<0 || rounds%4 || reps<1 || !seed) fail("usage: e8 [rounds_multiple_of_4_or_0] [reps] [nonzero_seed]");
+  cudaDeviceProp prop{};
+  CK(cudaGetDeviceProperties(&prop,0));
+  if (prop.major!=9 || prop.minor!=0) fail("requires an SM90 GPU");
+  printf("BEGIN gpu=%s sm=%d%d rounds=%d reps=%d seed=%u\n",prop.name,prop.major,prop.minor,rounds,reps,seed);
+  Case cases[] = {
+    {"fallback",4,5,0,true,false},
+    {"clamp_odd",7,5,10,true,false},
+    {"partial",10,5,27,true,false},
+    {"signed_short",2,5,7,false,false},
+    {"signed_ties",9,5,3,false,false,-47,1},
+    {"signed_peak",12,5,21,false,false,-63,2},
+    {"clamp250",250,5,0,true,true},
+    {"clamp251",251,5,9,true,true},
+    {"clamp256",256,5,0,true,true},
+    {"clamp350",350,5,0,true,true},
+    {"clamp351",351,5,9,true,true},
+    {"single250",250,1,0,true,true},
+    {"signed256",256,5,11,false,true},
+  };
+  for (auto c: cases) {
+    run(c,rounds,reps,seed);
+    seed = seed*1664525u + 1013904223u;
+    if (!seed) seed=1;
+  }
+  CK(cudaDeviceSynchronize());
+  printf("ALL_PASS cases=%zu rounds=%d reps=%d\n", sizeof(cases)/sizeof(cases[0]),rounds,reps);
+}

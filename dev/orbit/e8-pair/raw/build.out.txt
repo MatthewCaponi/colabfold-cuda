@@ -1,0 +1,26 @@
+ptxas info    : 4 bytes gmem
+ptxas info    : Compiling entry function '_ZN6atomwg20atomAttentionWg90E8KILi6ELb0ELi1EEEvNS_8ParamsE8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN6atomwg20atomAttentionWg90E8KILi6ELb0ELi1EEEvNS_8ParamsE8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers
+ptxas info    : Compile time = 38.527 ms
+ptxas info    : Compiling entry function '_ZN6atomwg20atomAttentionWg90E8KILi6ELb1ELi1EEEvNS_8ParamsE8E' for 'sm_90a'
+ptxas info    : Function properties for _ZN6atomwg20atomAttentionWg90E8KILi6ELb1ELi1EEEvNS_8ParamsE8E
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers
+ptxas info    : Compile time = 35.370 ms
+ptxas info    : Compiling entry function '_ZN6atomwg24atomAttentionWg90E8PairKILi6ELb0EEEvNS_8ParamsE8E14CUtensorMap_st' for 'sm_90a'
+ptxas info    : Function properties for _ZN6atomwg24atomAttentionWg90E8PairKILi6ELb0EEEvNS_8ParamsE8E14CUtensorMap_st
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers
+ptxas info    : Compile time = 70.452 ms
+ptxas info    : Compiling entry function '_ZN6atomwg24atomAttentionWg90E8PairKILi6ELb1EEEvNS_8ParamsE8E14CUtensorMap_st' for 'sm_90a'
+ptxas info    : Function properties for _ZN6atomwg24atomAttentionWg90E8PairKILi6ELb1EEEvNS_8ParamsE8E14CUtensorMap_st
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 1 barriers
+ptxas info    : Compile time = 69.476 ms
+ptxas info    : Compiling entry function '_Z25packAtomPairLogitsMMAK_H2PKfS0_S0_P5uint2iibPKiS0_' for 'sm_90a'
+ptxas info    : Function properties for _Z25packAtomPairLogitsMMAK_H2PKfS0_S0_P5uint2iibPKiS0_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers
+ptxas info    : Compile time = 9.378 ms

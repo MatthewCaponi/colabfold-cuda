@@ -1,0 +1,119 @@
+BEGIN gpu=NVIDIA H100 80GB HBM3 sm=90 rounds=0 reps=32 seed=1676186397
+CASE fallback subs=4 samples=5 rows=128 base=-48 clamp=1 paired_subsets=0 fallback_subsets=4 seed=1676186397
+CHECK fallback pf=1 ord0=1
+PASS fallback pf=1 ord0=1 bytes=163840 guards=both overflow=0
+CHECK fallback pf=1 ord0=0
+PASS fallback pf=1 ord0=0 bytes=163840 guards=both overflow=0
+CHECK fallback pf=0 ord0=1
+PASS fallback pf=0 ord0=1 bytes=163840 guards=both overflow=0
+CHECK fallback pf=0 ord0=0
+PASS fallback pf=0 ord0=0 bytes=163840 guards=both overflow=0
+CASE clamp_odd subs=7 samples=5 rows=214 base=-48 clamp=1 paired_subsets=2 fallback_subsets=5 seed=1471216088
+CHECK clamp_odd pf=1 ord0=1
+PASS clamp_odd pf=1 ord0=1 bytes=286720 guards=both overflow=0
+CHECK clamp_odd pf=1 ord0=0
+PASS clamp_odd pf=1 ord0=0 bytes=286720 guards=both overflow=0
+CHECK clamp_odd pf=0 ord0=1
+PASS clamp_odd pf=0 ord0=1 bytes=286720 guards=both overflow=0
+CHECK clamp_odd pf=0 ord0=0
+PASS clamp_odd pf=0 ord0=0 bytes=286720 guards=both overflow=0
+CASE partial subs=10 samples=5 rows=293 base=-48 clamp=1 paired_subsets=4 fallback_subsets=6 seed=2584720215
+CHECK partial pf=1 ord0=1
+PASS partial pf=1 ord0=1 bytes=409600 guards=both overflow=0
+CHECK partial pf=1 ord0=0
+PASS partial pf=1 ord0=0 bytes=409600 guards=both overflow=0
+CHECK partial pf=0 ord0=1
+PASS partial pf=0 ord0=1 bytes=409600 guards=both overflow=0
+CHECK partial pf=0 ord0=0
+PASS partial pf=0 ord0=0 bytes=409600 guards=both overflow=0
+CASE signed_short subs=2 samples=5 rows=57 base=-48 clamp=0 paired_subsets=2 fallback_subsets=0 seed=3559831754
+CHECK signed_short pf=1 ord0=1
+PASS signed_short pf=1 ord0=1 bytes=81920 guards=both overflow=0
+CHECK signed_short pf=1 ord0=0
+PASS signed_short pf=1 ord0=0 bytes=81920 guards=both overflow=0
+CHECK signed_short pf=0 ord0=1
+PASS signed_short pf=0 ord0=1 bytes=81920 guards=both overflow=0
+CHECK signed_short pf=0 ord0=0
+PASS signed_short pf=0 ord0=0 bytes=81920 guards=both overflow=0
+CASE signed_ties subs=9 samples=5 rows=285 base=-47 clamp=0 paired_subsets=8 fallback_subsets=1 seed=2888356257
+CHECK signed_ties pf=1 ord0=1
+PASS signed_ties pf=1 ord0=1 bytes=368640 guards=both overflow=0
+CHECK signed_ties pf=1 ord0=0
+PASS signed_ties pf=1 ord0=0 bytes=368640 guards=both overflow=0
+CHECK signed_ties pf=0 ord0=1
+PASS signed_ties pf=0 ord0=1 bytes=368640 guards=both overflow=0
+CHECK signed_ties pf=0 ord0=0
+PASS signed_ties pf=0 ord0=0 bytes=368640 guards=both overflow=0
+CASE signed_peak subs=12 samples=5 rows=363 base=-63 clamp=0 paired_subsets=12 fallback_subsets=0 seed=3066085004
+CHECK signed_peak pf=1 ord0=1
+PASS signed_peak pf=1 ord0=1 bytes=491520 guards=both overflow=0
+CHECK signed_peak pf=1 ord0=0
+PASS signed_peak pf=1 ord0=0 bytes=491520 guards=both overflow=0
+CHECK signed_peak pf=0 ord0=1
+PASS signed_peak pf=0 ord0=1 bytes=491520 guards=both overflow=0
+CHECK signed_peak pf=0 ord0=0
+PASS signed_peak pf=0 ord0=0 bytes=491520 guards=both overflow=0
+CASE clamp250 subs=250 samples=5 rows=8000 base=-48 clamp=1 paired_subsets=246 fallback_subsets=4 seed=3956303995
+CHECK clamp250 pf=1 ord0=1
+PASS clamp250 pf=1 ord0=1 bytes=10240000 guards=both overflow=0
+CHECK clamp250 pf=1 ord0=0
+PASS clamp250 pf=1 ord0=0 bytes=10240000 guards=both overflow=0
+CHECK clamp250 pf=0 ord0=1
+PASS clamp250 pf=0 ord0=1 bytes=10240000 guards=both overflow=0
+CHECK clamp250 pf=0 ord0=0
+PASS clamp250 pf=0 ord0=0 bytes=10240000 guards=both overflow=0
+CASE clamp251 subs=251 samples=5 rows=8023 base=-48 clamp=1 paired_subsets=246 fallback_subsets=5 seed=1940407198
+CHECK clamp251 pf=1 ord0=1
+PASS clamp251 pf=1 ord0=1 bytes=10280960 guards=both overflow=0
+CHECK clamp251 pf=1 ord0=0
+PASS clamp251 pf=1 ord0=0 bytes=10280960 guards=both overflow=0
+CHECK clamp251 pf=0 ord0=1
+PASS clamp251 pf=0 ord0=1 bytes=10280960 guards=both overflow=0
+CHECK clamp251 pf=0 ord0=0
+PASS clamp251 pf=0 ord0=0 bytes=10280960 guards=both overflow=0
+CASE clamp256 subs=256 samples=5 rows=8192 base=-48 clamp=1 paired_subsets=252 fallback_subsets=4 seed=3243857509
+CHECK clamp256 pf=1 ord0=1
+PASS clamp256 pf=1 ord0=1 bytes=10485760 guards=both overflow=0
+CHECK clamp256 pf=1 ord0=0
+PASS clamp256 pf=1 ord0=0 bytes=10485760 guards=both overflow=0
+CHECK clamp256 pf=0 ord0=1
+PASS clamp256 pf=0 ord0=1 bytes=10485760 guards=both overflow=0
+CHECK clamp256 pf=0 ord0=0
+PASS clamp256 pf=0 ord0=0 bytes=10485760 guards=both overflow=0
+CASE clamp350 subs=350 samples=5 rows=11200 base=-48 clamp=1 paired_subsets=346 fallback_subsets=4 seed=373396608
+CHECK clamp350 pf=1 ord0=1
+PASS clamp350 pf=1 ord0=1 bytes=14336000 guards=both overflow=0
+CHECK clamp350 pf=1 ord0=0
+PASS clamp350 pf=1 ord0=0 bytes=14336000 guards=both overflow=0
+CHECK clamp350 pf=0 ord0=1
+PASS clamp350 pf=0 ord0=1 bytes=14336000 guards=both overflow=0
+CHECK clamp350 pf=0 ord0=0
+PASS clamp350 pf=0 ord0=0 bytes=14336000 guards=both overflow=0
+CASE clamp351 subs=351 samples=5 rows=11223 base=-48 clamp=1 paired_subsets=346 fallback_subsets=5 seed=4285431263
+CHECK clamp351 pf=1 ord0=1
+PASS clamp351 pf=1 ord0=1 bytes=14376960 guards=both overflow=0
+CHECK clamp351 pf=1 ord0=0
+PASS clamp351 pf=1 ord0=0 bytes=14376960 guards=both overflow=0
+CHECK clamp351 pf=0 ord0=1
+PASS clamp351 pf=0 ord0=1 bytes=14376960 guards=both overflow=0
+CHECK clamp351 pf=0 ord0=0
+PASS clamp351 pf=0 ord0=0 bytes=14376960 guards=both overflow=0
+CASE single250 subs=250 samples=1 rows=8000 base=-48 clamp=1 paired_subsets=246 fallback_subsets=4 seed=2247700914
+CHECK single250 pf=1 ord0=1
+PASS single250 pf=1 ord0=1 bytes=2048000 guards=both overflow=0
+CHECK single250 pf=1 ord0=0
+PASS single250 pf=1 ord0=0 bytes=2048000 guards=both overflow=0
+CHECK single250 pf=0 ord0=1
+PASS single250 pf=0 ord0=1 bytes=2048000 guards=both overflow=0
+CHECK single250 pf=0 ord0=0
+PASS single250 pf=0 ord0=0 bytes=2048000 guards=both overflow=0
+CASE signed256 subs=256 samples=5 rows=8181 base=-48 clamp=0 paired_subsets=256 fallback_subsets=0 seed=776299881
+CHECK signed256 pf=1 ord0=1
+PASS signed256 pf=1 ord0=1 bytes=10485760 guards=both overflow=0
+CHECK signed256 pf=1 ord0=0
+PASS signed256 pf=1 ord0=0 bytes=10485760 guards=both overflow=0
+CHECK signed256 pf=0 ord0=1
+PASS signed256 pf=0 ord0=1 bytes=10485760 guards=both overflow=0
+CHECK signed256 pf=0 ord0=0
+PASS signed256 pf=0 ord0=0 bytes=10485760 guards=both overflow=0
+ALL_PASS cases=13 rounds=0 reps=32
