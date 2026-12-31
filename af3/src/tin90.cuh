@@ -710,8 +710,9 @@ __global__ void __launch_bounds__(RR * 128, 1) tin90K(const __grid_constant__ P 
                            : "r"(fa[ks][0]), "r"(fa[ks][1]), "r"(fa[ks][2]), "r"(fa[ks][3]), "r"(w[2 * ks]), "r"(w[2 * ks + 1]));
           }
           if (row < p.L) {
-            const size_t posA = p.T ? (size_t)jA * p.L + row : (size_t)row * p.L + jA;
-            const size_t posB = p.T ? (size_t)jB * p.L + row : (size_t)row * p.L + jB;
+            const size_t lnhP = (size_t)stPlPitch(p.lnhStride, p.L);     // (fable: the plane's row pitch, see stPlPitch)
+            const size_t posA = p.T ? (size_t)jA * lnhP + row : (size_t)row * lnhP + jA;
+            const size_t posB = p.T ? (size_t)jB * lnhP + row : (size_t)row * lnhP + jB;
 #pragma unroll
             for (int nb = 0; nb < 2; ++nb) {
               if (p.lnhHalf) {

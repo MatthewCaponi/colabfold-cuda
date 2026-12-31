@@ -8,6 +8,22 @@
 #ifndef AF3_Z_F16
 #define AF3_Z_F16 1
 #endif
+#ifndef AF3_ONE_UNIT            // (-DAF3_ONE_UNIT: one translation unit, as before the split)
+#define LF_FL90_CORE_TU_SPLIT 1        // flash90K, q6Fold and the D16 forms: the flash90_core*_tu.cu units'
+#define LF_FL90_STREAM_TU_SPLIT 1      // flash90's streamRows kernels are the flash90_stream*_tu.cu units'
+#define LF_TOK90_TU_SPLIT 1            // tok90's kernels are the tok90_*_tu.cu units'
+#define LF_GOUTGGIN90_TU_SPLIT 1
+#define LF_FUSED256_TU_SPLIT 1
+#define LF_FUSEDTRIANGLE_TU_SPLIT 1
+#define LF_TRIINGEMM_TU_SPLIT 1
+#define LF_FUSEDTRANSITION_TU_SPLIT 1
+#define LF_TOUT90_TU_SPLIT 1          // tout90's kernels are tout90_tu.cu's
+#endif
+// (The Hopper atom-block kernels are a unit of their own, atom90_tu.cu: atom90_host.cuh then keeps atom90_kernels.cuh out of
+//  this one. -DAF3_ONE_UNIT: the kernels here again, and atom90_tu.cu compiles to nothing - the one-unit reference build.)
+#ifndef AF3_ONE_UNIT
+#define LF_ATOM90_TU_SPLIT 1
+#endif
 #include "../../cpp/featurise/standalone_api.h"
 // (the standalone featuriser's "every input is written, or its failure is" - the definition of cpp/featurise/standalone.h, word
 // for word, so the two objects share the one variable; a fold whose input another process writes never sees it set)
@@ -16,11 +32,7 @@ namespace lf { namespace standalone { inline std::atomic<bool> FEATURISED{false}
 #include "../../cpp/featurise/run_defaults.h"
 #include <dirent.h>
 #include <future>
-// lnRowsToShared's vector loads down to 2-wide rows (AF3's 128-channel pair: K = 4) only where an SM's shared memory seats
-// the fused pair kernels four blocks deep (LF_SM_SMEM >= 164 KB: an A100, a Hopper part), which hides their latency -
-// AF3's trunk at 988 tokens 4,752 -> 4,694 ms on an A100; on a 100 KB SM, where two blocks seat, they stalled on
-// global loads (long-scoreboard 1.2 -> 3.4 a warp-issue) and cost the same trunk 5% (RTX PRO 6000: 2,750 -> 2,896 ms)
-#define LN_VEC_MIN_K (LF_SM_SMEM >= (164 << 10) ? 2 : 8)
+#include "af3_defaults.cuh"   // (lnRowsToShared's vector loads, LN_VEC_MIN_K: the units of the split read the same line)
 #include "trunk.cuh"
 #include "atom.cuh"
 #include "diffusion.cuh"
@@ -2689,13 +2701,9 @@ static int foldMain(int argc, char** argv) {
     if (pvOverflow) {
       if (pvRedo) { fprintf(stderr, "half-precision accumulators overflowed in a group's second run\n"); lfExit(1); }
       unsigned tMask = 0u; int tMax = 0;
-      CK(cudaMemcpyFromSymbol(&tMask, tk90::TOK_S192_OVF_MASK, sizeof(tMask)));
-      CK(cudaMemcpyFromSymbol(&tMax, tk90::TOK_S192_OVF_MAX, sizeof(tMax)));
+      tk90::tokOvfDiag(tMask, tMax);
       if (tMask) {
         fprintf(stderr, "  diag: tok_s192_ovf_mask=0x%x max_abs_s=%d\n", tMask, tMax);
-        unsigned z0 = 0u; int z1 = 0;
-        CK(cudaMemcpyToSymbol(tk90::TOK_S192_OVF_MASK, &z0, sizeof(z0)));
-        CK(cudaMemcpyToSymbol(tk90::TOK_S192_OVF_MAX, &z1, sizeof(z1)));
       }
       {
         unsigned dMask = 0u;

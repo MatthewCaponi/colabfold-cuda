@@ -32,8 +32,10 @@ class LauncherCache(unittest.TestCase):
     def test_all_routes(self):
         main = runpy.run_path(str(HERE / "check-launchers.py"))["main"]
         q = runpy.run_path(str(HERE / "warp-quick.py"))
-        routes = sorted(q["STAGE_ROUTES"])
         src = HERE.parents[2]
+        files = q["snapshot"](src)
+        moved = q.get("moved_to_tu", lambda *_: None)
+        routes = [r for r in sorted(q["STAGE_ROUTES"]) if not moved(files, r)]
         with tempfile.TemporaryDirectory() as tmp:
             cache = Path(tmp) / "objects"
             header = Path(tmp) / "stub.h"

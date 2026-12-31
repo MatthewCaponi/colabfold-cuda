@@ -360,17 +360,27 @@ def cold_build(cache, tc, cold, active, threads):
         replace(drv / name, src)
     flags = tc.flags
     osrc = drv / "af3/src"
+    extra_cus = sorted(
+        p.name for p in osrc.glob("*.cu") if p.is_file() and p.name != "af3.cu"
+    )
     commands = [
         ("driver", [tc.nvcc, *flags, "--split-compile", str(threads), "-c", str(osrc / "af3.cu")]),
-        (
-            "pair",
-            [
-                tc.nvcc,
-                *[s for s in flags if not s.startswith("--static-global-template-stub")],
-                "-c",
-                str(osrc / "fp8pair.cu"),
-            ],
-        ),
+        *[
+            (
+                "pair" if cu == "fp8pair.cu" else "extra_" + Path(cu).stem,
+                [
+                    tc.nvcc,
+                    *(
+                        [s for s in flags if not s.startswith("--static-global-template-stub")]
+                        if cu == "fp8pair.cu"
+                        else flags
+                    ),
+                    "-c",
+                    str(osrc / cu),
+                ],
+            )
+            for cu in extra_cus
+        ],
         (
             "cpp",
             [
@@ -401,7 +411,63 @@ def cold_build(cache, tc, cold, active, threads):
 
 
 def get(files, n):
-    return files["af3/src/" + n + ".cuh"].decode()
+    text = files["af3/src/" + n + ".cuh"].decode()
+    dev = f"af3/src/{n}_dev.cuh"
+    # Phase 2: flash.cuh's macros, types and device helpers live in flash_dev.cuh (same text, same order).
+    if n == "flash" and dev in files:
+        return files[dev].decode() + "\n" + text
+    return text
+
+
+def dev_text(files, n):
+    """Read a header plus its extracted *_dev.cuh companion when present."""
+    companion = {
+        "common": "kern_dev",
+        "flash": "kern_dev",
+        "flash90": "flash90_dev",
+        "flash_tc5": "flash_tc5_dev",
+        "gin90": "gin90_dev",
+        "trans90": "trans90_dev",
+    }.get(n)
+    prefix = ""
+    if companion and f"af3/src/{companion}.cuh" in files:
+        prefix = files[f"af3/src/{companion}.cuh"].decode() + "\n"
+    return prefix + get(files, n)
+
+
+def moved_to_tu(files, route):
+    """Return a replacement-command message if route's kernels now live in a native non-RDC TU."""
+    if route in ("flash16", "flash16x2", "flash16x3", "flash8", "flash8x3") and "af3/src/flash90_stream16.cuh" in files:
+        return (
+            f"Dispatcher '{route}' kernels now live in native non-RDC TUs (af3/src/flash90_stream*_tu.cu). "
+            "Edit af3/src/flash90_stream16.cuh / flash90_stream8.cuh (or af3/src/flash90.cuh) and rebuild with: bash build.sh af3 --incremental"
+        )
+    if route == "flashd16" and "af3/src/flash90_core.cuh" in files:
+        return (
+            "Dispatcher 'flashd16' kernels now live in native non-RDC TUs (af3/src/flash90_core*_tu.cu). "
+            "Edit af3/src/flash90_core.cuh (or af3/src/flash90.cuh) and rebuild with: bash build.sh af3 --incremental"
+        )
+    if route == "tt16" and "af3/src/tout90_kernels.cuh" in files:
+        return (
+            "Dispatcher 'tt16' kernels now live in native non-RDC TU (af3/src/tout90_tu.cu). "
+            "Edit af3/src/tout90_kernels.cuh (or af3/src/tout90.cuh) and rebuild with: bash build.sh af3 --incremental"
+        )
+    if route in ("atomffn", "atomqkv") and "af3/src/atom90_tu.cu" in files:
+        return (
+            f"Dispatcher '{route}' kernels now live in native non-RDC TU (af3/src/atom90_tu.cu). "
+            "Edit af3/src/atomffn90ln.cuh / atomffn90t.cuh and rebuild with: bash build.sh af3 --incremental"
+        )
+    if route in ("tok90", "tok3", "tok3f", "tok3vt", "tok4", "tok400") and "af3/src/tok90_0_tu.cu" in files:
+        return (
+            f"Dispatcher '{route}' kernels now live in native non-RDC TUs (af3/src/tok90_*_tu.cu). "
+            "Edit af3/src/tok90_kernels.cuh (or af3/src/tok90.cuh) and rebuild with: bash build.sh af3 --incremental"
+        )
+    if route == "gg" and "af3/src/goutggin90_tu.cu" in files:
+        return (
+            "Dispatcher 'gg' kernels now live in native non-RDC TU (af3/src/goutggin90_tu.cu). "
+            "Edit af3/src/goutggin90_kernels.cuh (or af3/src/goutggin90.cuh) and rebuild with: bash build.sh af3 --incremental"
+        )
+    return None
 
 
 def block(s, st, end="\n};"):
@@ -540,8 +606,8 @@ def zstream_header(files):
 
 
 def pre(files):
-    f = get(files, "flash90")
-    c = get(files, "common")
+    f = dev_text(files, "flash90")
+    c = dev_text(files, "common")
     return (
         """#include <cuda.h>
 #include <cuda_runtime.h>
@@ -573,7 +639,7 @@ def heads(files, n, s, k):
             pre(files)
             + eps
             + "\n"
-            + block(get(files, "common"), "__device__ __forceinline__ float sigmH(", "\n}")
+            + block(dev_text(files, "common"), "__device__ __forceinline__ float sigmH(", "\n}")
         )
     if n in ["denoisegemm90", "upswiglu90"]:
         ns, st = ("dgemm90", "MixP") if n == "denoisegemm90" else ("upsw90", "PParams")
@@ -585,7 +651,7 @@ def heads(files, n, s, k):
             + block(s, "struct " + st + " {")
         )
         if n == "denoisegemm90" and "::sigmH(" in h:
-            sig = block(get(files, "common"), "__device__ __forceinline__ float sigmH(", "\n}")
+            sig = block(dev_text(files, "common"), "__device__ __forceinline__ float sigmH(", "\n}")
             h = h.replace("namespace dgemm90 {", sig + "namespace dgemm90 {", 1)
         if n == "upswiglu90" and k.startswith("upSwigluF16_"):
             # Extract the same SwiGLU defaults as the complete split, without its timing globals.
@@ -605,7 +671,8 @@ def heads(files, n, s, k):
             h += block(s, ("struct MixOWSP {" if k == "mixOneWaveSplitK" else "struct MixOWP {"))
         return h
     p = get(files, "flash")
-    f = get(files, "flash90")
+    f = dev_text(files, "flash90")
+    log2e_src = p if "constexpr float LOG2E" in p else dev_text(files, "common")
     if k == "atomAttentionTmaK":
         ef = files["ef2/src/atomffn90.cuh"].decode()
         tri = files["ef2/src/triin90.cuh"].decode()
@@ -614,19 +681,20 @@ def heads(files, n, s, k):
         h += ef[ef.index("namespace affn90 {") : ef.index("__global__ void packAtomQkvWK")] + "}\n"
         return h + block(s, "struct AtomAttTmaP {")
     if n == "atom":
+        ex2_src = p if "__device__ __forceinline__ uint32_t ex2h2" in p else dev_text(files, "common")
         return (
             pre(files)
-            + block(p, "constexpr float LOG2E", ";")
+            + block(log2e_src, "constexpr float LOG2E", ";")
             + p[
                 p.index("__device__ __forceinline__ void mma16816(") : p.index(
                     "template <int D> __host__ __device__ constexpr int fa2Ldk"
                 )
             ]
-            + block(p, "__device__ __forceinline__ uint32_t ex2h2", "\n}")
+            + block(ex2_src, "__device__ __forceinline__ uint32_t ex2h2", "\n}")
         )
     h = (
         pre(files)
-        + block(p, "constexpr float LOG2E", ";")
+        + block(log2e_src, "constexpr float LOG2E", ";")
         + block(p, "__device__ __forceinline__ __half2 asH2", "\n}")
         + block(p, "__device__ __forceinline__ uint32_t ex2h2", "\n}")
     )
@@ -1714,7 +1782,7 @@ def atom_e8_probe(files):
     return (
         pre(files).replace("extern " + flag, flag)
         + "#include <cstring>\n"
-        + block(get(files, "flash"), "__device__ __forceinline__ uint32_t pack2(", "\n}")
+        + block(dev_text(files, "flash"), "__device__ __forceinline__ uint32_t pack2(", "\n}")
         + helpers + s[a:end] + "\n}\n"
     )
 
@@ -2124,7 +2192,16 @@ def split_files(root, base):
         2 <= len(paths) <= 128 and sorted(paths) == list(range(len(paths))),
         "Expected a finished .sp split with contiguous p0.o, p1.o, ...",
     )
-    objs = [paths[i] for i in range(len(paths))] + [d / "fp8pair.o", root / "cpp/featurise/standalone.o"]
+    extra_stems = sorted(
+        Path(k).stem
+        for k in base
+        if k.startswith("af3/src/") and k.endswith(".cu") and k != "af3/src/af3.cu" and "/" not in k[len("af3/src/"):]
+    )
+    objs = (
+        [paths[i] for i in range(len(paths))]
+        + [d / f"{stem}.o" for stem in extra_stems]
+        + [root / "cpp/featurise/standalone.o"]
+    )
     marker = d / "part0.inc"
     exe = root / "cf-af3-sp"
     for p in objs + [exe, marker]:
@@ -2815,18 +2892,19 @@ def flash_expand(files, route):
     src += block(c, "#ifndef LF_TLS", "#endif") + block(c, "#define CK(", "while (0)")
     src += block(c, "template <class... KA, class... A>\ninline void pdlLaunch", "\n}")
     src += trunk_launchers(c)
+    fd = dev_text(files, "flash90")
     src += (
         "\nnamespace fl90 {\n"
-        + block(s, "constexpr int BQ =", ";")
-        + block(s, "struct GateOut {")
+        + block(fd, "constexpr int BQ =", ";")
+        + block(fd, "struct GateOut {")
         + "extern GateOut GATE_OUT;\nextern unsigned V8T_LAUNCHES;\nint pvHaccVScaleK();\n"
     )
     src += (
-        block(s, "inline bool approxExpAllowed()", "}")
-        + block(s, "inline void checkPvHaccScale(", "\n}")
-        + block(s, "struct Params {")
-        + block(s, "inline void fillTailBal(", "\n}")
-        + block(s, "inline bool fillSplit16(", "\n}")
+        block(fd, "inline bool approxExpAllowed()", "}")
+        + block(fd, "inline void checkPvHaccScale(", "\n}")
+        + block(fd, "struct Params {")
+        + block(fd, "inline void fillTailBal(", "\n}")
+        + block(fd, "inline bool fillSplit16(", "\n}")
         + limit
     )
     if "fillItemDiv(" in fun_chk:
@@ -2854,9 +2932,6 @@ def flash_expand(files, route):
     if route in ("flash16", "flash16x3") and "++BIAST16_LAUNCHES" in fun_chk:
         require("inline LF_TLS unsigned BIAST16_LAUNCHES = 0;" in c, "Unexpected transposed-bias launch counter")
         src += "extern LF_TLS unsigned BIAST16_LAUNCHES;\n"
-    if route == "flash16" and "++P8_SINGLE_DISPATCHES" in fun_chk:
-        require("inline LF_TLS unsigned P8_SINGLE_DISPATCHES = 0;" in s, "Unexpected P8 dispatch counter")
-        src += "extern LF_TLS unsigned P8_SINGLE_DISPATCHES;\n"
     if route == "flashd16":
         src += block(s, "inline bool use279Approx()", "\n}")
         if level2:
@@ -2888,11 +2963,9 @@ def flash_expand(files, route):
     decl = fun.split("{", 1)[0].replace("inline void ", "void ")
     paired = route == "flash16" and "hPair" in fun
     if paired:
-        # Explicit specializations must drop the defaults and forward every flag.
-        flags = ["hPair", "p8Writer"] if "p8Writer" in decl else ["hPair"]
-        tail = "int mode" + "".join(f", bool {flag} = false" for flag in flags) + ")"
-        require(decl.count(tail) == 1, "Unknown paired-head signature")
-        decl = decl.replace(tail, tail.replace(" = false", ""))
+        # C209 adds a launch argument. Explicit specializations cannot repeat its default.
+        require(decl.count("int mode, bool hPair = false)") == 1, "Unknown paired-head signature")
+        decl = decl.replace("bool hPair = false)", "bool hPair)")
     if route == "flash16x2":
         require(
             "bool oddSolo = false, int useHacc = -1, int efOverride = -1)" in decl,
@@ -2921,7 +2994,7 @@ def flash_expand(files, route):
     src += "}\n"
     if paired:
         require(src.count(">(p,sms,useRh,mode); }") == 4, "Unknown paired-head wrappers")
-        src = src.replace(">(p,sms,useRh,mode); }", ">(p,sms,useRh,mode," + ",".join(flags) + "); }")
+        src = src.replace(">(p,sms,useRh,mode); }", ">(p,sms,useRh,mode,hPair); }")
     if route == "flash16x2":
         src = src.replace(">(p,sms,useRh,mode); }", ">(p,sms,useRh,oddSolo,useHacc,efOverride); }")
     if route == "flashd16":
@@ -3170,11 +3243,13 @@ def tok_expand(files, short=False, vt=False, r4=False, full=False):
         src += diffusion_trim_host(c)
     src += block(c, "#ifndef LF_TLS", "#endif") + block(c, "#define CK(", "while (0)")
     src += block(c, "template <class... KA, class... A>\ninline void pdlLaunch", "\n}")
-    src += "\nnamespace tc5a {\n" + block(tc, "using EncodeFn =", ";") + "EncodeFn encoder();\n}\n"
+    tc_dev = dev_text(files, "flash_tc5")
+    fl_dev = dev_text(files, "flash90")
+    src += "\nnamespace tc5a {\n" + block(tc_dev, "using EncodeFn =", ";") + "EncodeFn encoder();\n}\n"
     src += (
         "namespace fl90 {\n"
-        + block(f, "constexpr int BQ =", ";")
-        + block(f, "constexpr int BIAS_B =", ";")
+        + block(fl_dev, "constexpr int BQ =", ";")
+        + block(fl_dev, "constexpr int BIAS_B =", ";")
         + "}\n"
     )
     main = not (short or vt or r4 or full)
@@ -4510,13 +4585,14 @@ bool fp8TriHopper();
     host += trunk_launchers(c)
     host += block(c, "inline bool fitsSmem(", "\n") + block(c, "template <class K> void smemAttrNamed(", "\n}")
     host += "namespace ptc {\n"+decl(get(files, "pair_tc5"), "inline const half* kMajor(")+"}\n"
-    host += "namespace tc5a {\n"+decl(tf, "inline CUtensorMap map3(")+decl(tf, "inline CUtensorMap map4(")+"}\n"
-    host += "namespace gin90 {\n"+block(get(files,"gin90"), "constexpr int C = 128, NQ = 512", ";")+"}\n"
+    host += "namespace tc5a {\n"+decl(dev_text(files, "flash_tc5"), "inline CUtensorMap map3(")+decl(dev_text(files, "flash_tc5"), "inline CUtensorMap map4(")+"}\n"
+    host += "namespace gin90 {\n"+block(dev_text(files, "gin90"), "constexpr int C = 128, NQ = 512", ";")+"}\n"
+    fl_dev = dev_text(files, "flash90")
     host += "namespace fl90 {\n"
-    host += block(fl, "struct GateOut {") + "extern LF_TLS GateOut GATE_OUT;\n"
-    host += block(fl, "inline bool qhOn(", "\n")
-    host += block(fl, "struct PvHaccPlan {") + decl(fl,"inline PvHaccPlan pvHaccPlan(")
-    host += block(fl, "inline float pvHaccVScale(", "\n}")
+    host += block(fl_dev, "struct GateOut {") + "extern LF_TLS GateOut GATE_OUT;\n"
+    host += block(fl_dev, "inline bool qhOn(", "\n")
+    host += block(fl_dev, "struct PvHaccPlan {") + decl(fl_dev,"inline PvHaccPlan pvHaccPlan(")
+    host += block(fl_dev, "inline float pvHaccVScale(", "\n}")
     host += """extern LF_TLS const uint8_t *V8T_BUF, *BLK32K_BUF;
 extern LF_TLS int V8T_L, V8T_T, BLK32K_L, BLK32K_T;
 extern LF_TLS bool V8T_ONLY, V8T_BIAST, BLK32K_ONLY, Q_COMPACT;
@@ -4546,14 +4622,14 @@ extern LF_TLS bool V8T_ONLY, V8T_BIAST, BLK32K_ONLY, Q_COMPACT;
     if "fl90::BIAST16" in s:
         require("inline LF_TLS bool BIAST16 = false;" in c, "Unexpected transposed-bias flag")
         host += "extern LF_TLS bool BIAST16;\n"
-        host += block(fl, "constexpr int BQ =", ";")
+        host += block(fl_dev, "constexpr int BQ =", ";")
         host += block(c, "inline bool biasT16Env()", "}")
-        host += block(fl, "inline bool approxExpAllowed()", "}")
-        takes = block(fl, "inline bool biasT16Takes(", "\n}")
+        host += block(fl_dev, "inline bool approxExpAllowed()", "}")
+        takes = block(fl_dev, "inline bool biasT16Takes(", "\n}")
         if "blk32kRhAuto(" in takes:
-            require(fl.count("inline bool blk32kRhAuto(int n)") == 1, "Unknown 32 KiB head ordering")
-            host += block(fl, "inline bool blk32kRhAuto(int n)", "\n}")
-        host += gg_short16_selector(fl, takes)
+            require(fl_dev.count("inline bool blk32kRhAuto(int n)") == 1, "Unknown 32 KiB head ordering")
+            host += block(fl_dev, "inline bool blk32kRhAuto(int n)", "\n}")
+        host += gg_short16_selector(fl_dev, takes)
         host += takes
     host += decl(c,"inline uint8_t* v8tScratch(")+"}\n"
     # Match the trunk rounding and per-site dispatchers in the pinned main object.
@@ -5072,6 +5148,8 @@ def check_known_variants(route, old, new, prior, declared):
 
 
 def stage_list(base, inp, p0, exe, args, flags, wd, bank=None):
+    msg = moved_to_tu(inp, args.dispatcher)
+    require(msg is None, msg or "")
     if args.dispatcher in ("atomffn", "atomqkv"):
         return affn_list(base, inp, p0, exe, args, flags, wd, bank)
     if args.dispatcher == "atompl":
@@ -5174,15 +5252,12 @@ def stage_variants(base, inp, p0, exe, args, flags, wd, bank, inventory):
         if route in ("tok3", "tok400"):
             prefix = prefix[:-1] + "ILi7EEE"
         if route in ("flash16", "flash8", "flashd16", "flash16x2", "flash16x3", "flash8x3"):
-            suffix = "" if route == "flashd16" else "bbii" if route == "flash16x2" else "bi"
-            if route == "flash16" and "bool hPair" in host:
-                suffix += "bb" if "bool p8Writer" in host else "b"
             names = {
                 prefix[:-1]
                 + "ILi"
                 + str(i)
                 + "EEEvRKNS_6ParamsEi"
-                + suffix
+                + ("" if route == "flashd16" else "bbii" if route == "flash16x2" else "bi" + ("b" if route == "flash16" and "bool hPair" in host else ""))
                 for i in [16, 32, 48, 64]
             }
             require(names <= strong, "Missing LAST specializations")

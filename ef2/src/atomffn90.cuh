@@ -548,6 +548,8 @@ __global__ void __launch_bounds__(384, 1) atomFfn90K(const __grid_constant__ Par
 #endif
 }
 
+// (ESMFold2's host side. AFFN90_KERNELS_ONLY: af3/src/atom90_tu.cu takes the kernels and the layout above and no host code.)
+#ifndef AFFN90_KERNELS_ONLY
 inline bool use(int C, int H, size_t A) {
   static const bool on = hopperKernels() && !(getenv("EF2_AFFN90") && !atoi(getenv("EF2_AFFN90")));
   return on && C == 128 && H >= 64 && (H & 63) == 0 && A >= 64;
@@ -596,4 +598,5 @@ inline void run(float* x, const half* ctxh, const half* mod, const half* wao, co
   p.x = x; p.ctxh = ctxh; p.mod = mod; p.A = A; p.nChunks = nChunks;
   atomFfn90K<<<dim3((unsigned)((A + 63) / 64), (unsigned)S), 384, SMEM_B, STREAM>>>(p);
 }
+#endif  // AFFN90_KERNELS_ONLY
 }  // namespace affn90

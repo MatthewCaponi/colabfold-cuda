@@ -512,16 +512,18 @@ def checked_overlap(collect, folder, previous, n, compile_part, build_extra, wor
 
     # Only the caller waits for futures. A serial worker validates the old layout
     # first and leaves all compilation of parts to the regular path.
+    # Queue p0..pN ahead of extra TUs so driver/part0 is never starved under bounded --jobs.
     with ThreadPoolExecutor(max_workers=workers) as pool:
         parts = []
         try:
             front = pool.submit(validate)
-            pair = pool.submit(auxiliary)
             if workers > 1:
                 for i in range(n + 1):
                     parts.append(pool.submit(compile_part, i, stop))
+            extra_futs = build_extra(pool)
             current, same = front.result()
-            pair.result()
+            for ef in extra_futs:
+                ef.result()
             elapsed = time.monotonic() - started
             if same:
                 print(
@@ -563,6 +565,192 @@ def checked_overlap(collect, folder, previous, n, compile_part, build_extra, wor
             if old_file.exists():
                 old_file.rename(retired / old_file.name)
     return current, None
+
+
+def extra_cus(work):
+    """Return all non-driver CUDA translation units under af3/src, heaviest first."""
+    heavy_prefixes = (
+        "flash90", "tok90", "tout90", "gout90", "goutggin90",
+        "denoisegemm90", "atom90", "upswiglu90", "tin90", "opm",
+    )
+    cus = sorted(p.name for p in (work / "src").glob("*.cu") if p.is_file() and p.name != "af3.cu")
+    heavy = [c for c in cus if c.startswith(heavy_prefixes)]
+    rest = [c for c in cus if not c.startswith(heavy_prefixes)]
+    return heavy + rest
+
+
+def check_unique_device_globals(obj_paths):
+    """Fail if two non-RDC objects define the same __device__/__constant__ symbol."""
+    checker = runpy.run_path(str(HERE / "check-device-globals.py"))["check_objects"]
+    dups = checker(obj_paths)
+    if dups:
+        lines = [f"  {sym}: {', '.join(paths)}" for sym, paths in sorted(dups.items())]
+        ensure(False, "Duplicate non-RDC device/constant symbols across TUs:\n" + "\n".join(lines))
+
+
+def direct_gxx_link_libs(nvcc):
+    """Locate libcudart_static.a for fast non-RDC g++ linking (matching build.sh)."""
+    if any(os.environ.get(k) for k in ("NVCC_CCBIN", "NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAGS")):
+        return None
+    if not shutil.which("g++"):
+        return None
+    root = nvcc.parent.parent
+    arch_dir = f"{os.uname().machine}-linux"
+    subs = ["lib64", f"targets/{arch_dir}/lib"]
+    if os.uname().machine == "aarch64":
+        subs.append("targets/sbsa-linux/lib")
+    subs.append("lib")
+    for sub in subs:
+        d = root / sub
+        if (d / "libcudart_static.a").is_file():
+            return str(d.resolve())
+    return None
+
+
+def build_extra_flags(nvcc, target, diagnostics, *, nvcc_threads=0, split_compile=4, static_stub_false=False):
+    """Build identical ordered extra-TU nvcc flags for both split_build and host_only_build."""
+    out = [
+        str(nvcc),
+        "-O1",
+        "-std=c++17",
+        "--threads",
+        str(nvcc_threads),
+        *target,
+        "--split-compile",
+        str(split_compile),
+        "--default-stream",
+        "per-thread",
+        "--use_fast_math",
+        "-I" + str(nvcc.parent.parent / "extras/CUPTI/include"),
+        *diagnostics,
+    ]
+    if static_stub_false:
+        out.append("-static-global-template-stub=false")
+    return out
+
+
+def canonical_extra_flags(flags):
+    """Strip --threads (arch-parallelism only); retain --split-compile because it affects device codegen."""
+    out = []
+    i = 0
+    while i < len(flags):
+        tok = flags[i]
+        if tok == "--threads" and i + 1 < len(flags):
+            i += 2
+            continue
+        if tok.startswith("--threads="):
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
+def hash_dep_file(work, flags, cu, dep):
+    """Hash canonical flags + all dependency paths & contents listed in a generated -M/-MD depfile."""
+    if not dep.is_file():
+        return None
+    canon = canonical_extra_flags(flags)
+    text = dep.read_text(encoding="utf-8", errors="replace").replace("\\\n", " ").rstrip("\r\n")
+    if not re.match(r"^qb-unit\s*:", text) or "\n" in text or "\\" in text:
+        return None
+    files = text.split(":", 1)[1].split()
+    if not files:
+        return None
+    src_path = (work / "src" / cu).resolve()
+    found_src = False
+    h = hashlib.sha256()
+    for token in canon:
+        h.update(token.encode() + b"\0")
+    for raw_f in sorted(set(files)):
+        p = (work / raw_f).resolve()
+        if not p.is_file():
+            return None
+        if p == src_path:
+            found_src = True
+        try:
+            rel = str(p.relative_to(work.parent.resolve()))
+        except ValueError:
+            rel = str(p)
+        h.update(rel.encode() + b"\0" + hashlib.sha256(p.read_bytes()).digest())
+    if not found_src:
+        return None
+    return h.hexdigest()
+
+
+def extra_dep_digest(work, flags, cu, folder):
+    """Compute a deterministic digest of flags + all nvcc -M dependency paths & contents for src/<cu>."""
+    stem = Path(cu).stem
+    dep = folder / f".{stem}.d"
+    canon = canonical_extra_flags(flags)
+    try:
+        run([*canon, "-M", f"src/{cu}", "-MT", "qb-unit", "-MF", str(dep)], work, folder / f".{stem}.dep.log")
+        return hash_dep_file(work, flags, cu, dep)
+    finally:
+        dep.unlink(missing_ok=True)
+
+
+def save_extra_stamp(folder, stem, dep_sha, obj_path):
+    obj_sha = hashlib.sha256(obj_path.read_bytes()).hexdigest()
+    (folder / f"extra_{stem}.stamp.json").write_text(
+        json.dumps({"deps_sha256": dep_sha, "obj_sha256": obj_sha}, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
+def try_reuse_extra(prev_sp, folder, stem, dep_sha):
+    """Reuse an unchanged extra TU object from previous/.sp iff flags, -M deps, and .o hash all match."""
+    if not dep_sha:
+        return False
+    prev_obj = prev_sp / f"{stem}.o"
+    prev_stamp = prev_sp / f"extra_{stem}.stamp.json"
+    if not (prev_obj.is_file() and prev_stamp.is_file()):
+        return False
+    try:
+        meta = json.loads(prev_stamp.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if meta.get("deps_sha256") != dep_sha:
+        return False
+    if hashlib.sha256(prev_obj.read_bytes()).hexdigest() != meta.get("obj_sha256"):
+        return False
+    dst = folder / f"{stem}.o"
+    shutil.copyfile(prev_obj, dst)
+    shutil.copyfile(prev_stamp, folder / f"extra_{stem}.stamp.json")
+    return True
+
+
+def link_executable(nvcc, target, objs, target_file, work, log_path):
+    """Link non-RDC objects via g++ when libcudart_static.a is available, else nvcc."""
+    lib_dir = direct_gxx_link_libs(nvcc)
+    if lib_dir is not None:
+        cmd = [
+            "g++",
+            "-Wl,--start-group",
+            *[str(o) for o in objs],
+            f"-L{lib_dir}",
+            "-lcublas",
+            "-lcublasLt",
+            "-lcudart_static",
+            "-lrt",
+            "-lpthread",
+            "-ldl",
+            "-Wl,--end-group",
+            "-o",
+            str(target_file),
+        ]
+    else:
+        cmd = [
+            str(nvcc),
+            *target,
+            *[str(o) for o in objs],
+            "-lcublas",
+            "-lcublasLt",
+            "-ldl",
+            "-o",
+            str(target_file),
+        ]
+    run(cmd, work, log_path)
 
 
 def split_build(
@@ -622,7 +810,13 @@ def split_build(
     folder.mkdir()
     wrapper = folder / "af3_sp.cu"
     wrapper.write_text(f'#include "{root}/af3/src/af3.cu"\n#include SP_LIST\n')
-    pair = folder / "fp8pair.o"
+    extras = extra_cus(work)
+    extra_objs = [folder / (Path(cu).stem + ".o") for cu in extras]
+    extra_flags = build_extra_flags(
+        nvcc, target, diagnostics,
+        nvcc_threads=nvcc_threads, split_compile=split_compile,
+        static_stub_false=("-static-global-template-stub=false" in flags),
+    )
     ids = range(n + 1)
 
     def compile_part(i, stop=None, *, probe=False):
@@ -660,8 +854,28 @@ def split_build(
             shutil.rmtree(keep_dir, ignore_errors=True)
         print("Probed part" if probe else "Compiled part", i, flush=True)
 
-    def build_extra():
-        run([*base, "-c", "src/fp8pair.cu", "-o", str(pair)], work, folder / "fp8.log")
+    def compile_one_extra(cu):
+        stem = Path(cu).stem
+        out_o = folder / f"{stem}.o"
+        dep = folder / f".{stem}.d"
+        log_name = "fp8.log" if stem == "fp8pair" else f"extra_{stem}.log"
+        try:
+            run(
+                [*extra_flags, "-MD", "-MT", "qb-unit", "-MF", str(dep), "-c", f"src/{cu}", "-o", str(out_o)],
+                work, folder / log_name,
+            )
+            dep_sha = hash_dep_file(work, extra_flags, cu, dep)
+            if dep_sha and out_o.is_file():
+                save_extra_stamp(folder, stem, dep_sha, out_o)
+        finally:
+            dep.unlink(missing_ok=True)
+
+    def build_extra(pool=None):
+        if pool is not None:
+            return [pool.submit(compile_one_extra, cu) for cu in extras]
+        for cu in extras:
+            compile_one_extra(cu)
+        return []
 
     print(f"Using {n} side parts, at most {workers} jobs, --threads {nvcc_threads} --split-compile {split_compile}", flush=True)
     full_digests = None
@@ -678,6 +892,7 @@ def split_build(
         pins["audit"](root, "front")
 
     adopted = None
+    deferred_extras = []
     if overlap:
         ensure(previous is not None, "Overlap needs a previous complete split")
         keep, adopted = checked_overlap(
@@ -686,14 +901,19 @@ def split_build(
     else:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             front = pool.submit(collect)
-            extra = pool.submit(build_extra)
+            # Only start extra TUs alongside front when there is just 1 (fp8pair); with many heavy
+            # extra TUs, launch them alongside p0..pN below so they don't add a serial wave before p0.
+            early_extras = build_extra(pool) if len(extras) <= 1 else []
             host = pool.submit(build_host, root, source_count) if source_count is not None else None
             front.result()
             print(f"Front end {time.monotonic() - start:.1f} s", flush=True)
             keep = pins["preflight"](previous, folder / "stub.c", True) if previous else (hints or set())
-            extra.result()
+            for ef in early_extras:
+                ef.result()
             if host is not None:
                 print(host.result(), flush=True)
+        if len(extras) > 1:
+            deferred_extras = list(extras)
 
     # Use device images only to suggest initial pins. Never link them.
     # The ordinary object builds, scans and validation below are mandatory.
@@ -745,7 +965,19 @@ def split_build(
                         (folder / f"p{i}.{ext}").rename(folder / f"pass{producer[i]}.p{i}.{ext}")
                     producer[i] = attempt
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                results = compile_and_scan(pool, rebuild, range(1, n + 1), compile_part, lambda i: scan(folder, i))
+                if deferred_extras and attempt == 1:
+                    # Submit p0..pN first (via compile_and_scan), then overlap deferred extra TUs in the same pool.
+                    part_futs = [pool.submit(compile_part, i) for i in rebuild]
+                    extra_futs = [pool.submit(compile_one_extra, cu) for cu in deferred_extras]
+                    deferred_extras = []
+                    results = compile_and_scan(
+                        pool, rebuild, range(1, n + 1), compile_part, lambda i: scan(folder, i),
+                        submitted=part_futs,
+                    )
+                    for ef in extra_futs:
+                        ef.result()
+                else:
+                    results = compile_and_scan(pool, rebuild, range(1, n + 1), compile_part, lambda i: scan(folder, i))
         new = set().union(*results)
         (folder / "newpin").write_text("".join(k + "\n" for k in sorted(new)))
         if not new:
@@ -765,19 +997,8 @@ def split_build(
         loc.write_text("".join(t + "\n" for t in local))
         sp.run(["objcopy", "--localize-symbols=" + str(loc), obj, objects[i]], check=True)
     target_file = root / "cf-af3-sp"
-    cmd = [
-        str(nvcc),
-        *target,
-        *objects,
-        pair,
-        root / stage["HOST"],
-        "-lcublas",
-        "-lcublasLt",
-        "-ldl",
-        "-o",
-        target_file,
-    ]
-    run(cmd, work, folder / "link.log")
+    check_unique_device_globals([objects[0], *extra_objs])
+    link_executable(nvcc, target, [*objects, *extra_objs, root / stage["HOST"]], target_file, work, folder / "link.log")
     pins["audit"](root, "final")
     if prepare_host_only:
         # Publish the new marker only after the final part-zero compile and the link succeeded.
@@ -788,7 +1009,7 @@ def split_build(
     print(f"Built {target_file} in {time.monotonic() - start:.1f} s. No GPU execution.")
 
 
-def host_only_build(src, root, previous, *, nvcc_threads=0, split_compile=4):
+def host_only_build(src, root, previous, *, jobs=None, nvcc_threads=0, split_compile=4):
     """Relink only when both checked views match their prepared IR and PTX."""
     ensure(previous is not None, "--host-only requires --previous")
     prev_full_sha = prepared_digest(previous / ".sp" / FULL_IR)
@@ -969,37 +1190,42 @@ def host_only_build(src, root, previous, *, nvcc_threads=0, split_compile=4):
             stub_txt = f'#include "{fatbin_c}"\n' + stub_txt
         stub_c.write_text(stub_txt)
 
-        # Rebuild fp8pair.o fresh from staged sources in parallel with host g++ so host/device
-        # edits in fp8pair.cu or its included headers (including #ifndef __CUDA_ARCH__) never go stale.
-        def build_fp8pair():
-            run([*base_nvcc, "-c", "src/fp8pair.cu", "-o", str(folder / "fp8pair.o")], work, folder / "fp8.log")
+        # Reuse unchanged extra TUs whose flags and nvcc -M dependency hashes match previous/.sp;
+        # rebuild any modified extra TU (including #ifndef __CUDA_ARCH__ header edits) within a bounded pool.
+        extras = extra_cus(work)
+        extra_objs = [folder / (Path(cu).stem + ".o") for cu in extras]
+        extra_flags = build_extra_flags(
+            nvcc, target, diagnostics,
+            nvcc_threads=nvcc_threads, split_compile=split_compile,
+            static_stub_false=("-static-global-template-stub=false" in flags),
+        )
+        ho_workers = jobs if jobs is not None else min(len(extras) + 1, max(2, (os.cpu_count() or 2) // 4))
+        ensure(ho_workers >= 1, "Use at least one worker")
 
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            f_fp8 = pool.submit(build_fp8pair)
+        def build_one_extra(cu):
+            stem = Path(cu).stem
+            out_o = folder / f"{stem}.o"
+            dep_sha = extra_dep_digest(work, extra_flags, cu, folder)
+            if try_reuse_extra(prev_sp, folder, stem, dep_sha):
+                return
+            log_name = "fp8.log" if stem == "fp8pair" else f"extra_{stem}.log"
+            run([*extra_flags, "-c", f"src/{cu}", "-o", str(out_o)], work, folder / log_name)
+            if dep_sha:
+                save_extra_stamp(folder, stem, dep_sha, out_o)
+
+        with ThreadPoolExecutor(max_workers=ho_workers) as pool:
+            f_extras = [pool.submit(build_one_extra, cu) for cu in extras]
             f_gxx = pool.submit(run_stage, "gxx", gxx_cmd)
-            f_fp8.result()
+            for fe in f_extras:
+                fe.result()
             t_gxx = f_gxx.result()
     finally:
         shutil.rmtree(keep_tmp, ignore_errors=True)
     objects = [folder / f"p{i}.o" for i in range(n + 1)]
     target_file = root / "cf-af3-sp"
+    check_unique_device_globals([objects[0], *extra_objs])
     t_link0 = time.monotonic()
-    run(
-        [
-            str(nvcc),
-            *target,
-            *objects,
-            folder / "fp8pair.o",
-            root / stage["HOST"],
-            "-lcublas",
-            "-lcublasLt",
-            "-ldl",
-            "-o",
-            target_file,
-        ],
-        work,
-        folder / "link.log",
-    )
+    link_executable(nvcc, target, [*objects, *extra_objs, root / stage["HOST"]], target_file, work, folder / "link.log")
     t_link = time.monotonic() - t_link0
     pins["audit"](root, "final")
     (folder / P0_PTX).write_text(prev_p0_ptx + "\n")
@@ -1075,7 +1301,10 @@ def main():
     root = args.slot.parent.resolve(strict=True) / args.slot.name
     prev = args.previous.resolve(strict=True) if args.previous else None
     if args.host_only:
-        host_only_build(args.src, root, prev, nvcc_threads=args.nvcc_threads, split_compile=args.split_compile)
+        host_only_build(
+            args.src, root, prev,
+            jobs=args.jobs, nvcc_threads=args.nvcc_threads, split_compile=args.split_compile,
+        )
         return
     split_build(
         args.src, root, prev, args.parts, args.overlap_front_end,

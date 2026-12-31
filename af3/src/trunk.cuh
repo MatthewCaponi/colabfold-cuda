@@ -4593,7 +4593,8 @@ inline bool run(const half* qkvg, const float* qBias, const float* pl, size_t pl
   static const int env = getenv("AF3_ST90") ? atoi(getenv("AF3_ST90")) : -1;
   const bool on = lfmath::allowApprox2() && (env != 0);
   static const int minN = getenv("AF3_ST90_MIN") ? atoi(getenv("AF3_ST90_MIN")) : 320;
-  if (!on || !hopperKernels() || heads != 16 || n < minN || (n & 7) != 0 || (plHead & 7) != 0) return false;
+  const int plP = stPlPitch((long long)plHead, n);      // (fable: the plane's row pitch - n, or n rounded up to 8 on a pitched plane)
+  if (!on || !hopperKernels() || heads != 16 || n < minN || (plP & 7) != 0 || (plHead & 7) != 0) return false;
   // In 16-bit (--no-fp8), qt1==16 (961..1,024 tokens) loses on SXM (measured, cause unknown: 960 -2.97 ms 6/6, 992 +5.05 1/6,
   // 1,000 +1.45 1/6 [+6.28 R10 0/6], 1,008 +4.02 0/6, 1,024 +0.52 2/6, 1,032 -3.92 5/6). AF3_ST90=2 overrides for testing.
   if (env != 2 && !fp8TriHopper() && ((n + 63) >> 6) == 16) return false;
@@ -4604,7 +4605,7 @@ inline bool run(const half* qkvg, const float* qBias, const float* pl, size_t pl
   if (!enc) return false;
   Params p{};
   const cuuint64_t gdim3[3] = { (cuuint64_t)n, (cuuint64_t)n, 16ull };
-  const cuuint64_t gstr3[2] = { (cuuint64_t)n * 2ull, (cuuint64_t)plHead * 2ull };
+  const cuuint64_t gstr3[2] = { (cuuint64_t)plP * 2ull, (cuuint64_t)plHead * 2ull };
   const cuuint32_t bdim3[3] = { 64u, 64u, 1u }, estr3[3] = { 1u, 1u, 1u };
   if (enc(&p.mb, CU_TENSOR_MAP_DATA_TYPE_FLOAT16, 3, const_cast<float*>(pl), gdim3, gstr3, bdim3, estr3,
           CU_TENSOR_MAP_INTERLEAVE_NONE, CU_TENSOR_MAP_SWIZZLE_128B,
@@ -4700,12 +4701,14 @@ __global__ void __launch_bounds__(256 * QG) singleAttnFusedK(const half* __restr
     const int c = ks * 16 + 2 * t;
     qa[ks][0] = qp(r0, c); qa[ks][1] = qp(r1, c); qa[ks][2] = qp(r0, c + 8); qa[ks][3] = qp(r1, c + 8);
   }
-  const float* pl0 = pl + (size_t)h * plHead + (size_t)min(r0, n - 1) * n;
-  const float* pl1 = pl + (size_t)h * plHead + (size_t)min(r1, n - 1) * n;
+  const int plP = stPlPitch((long long)plHead, n);      // (fable: the plane's row pitch)
+  const float* pl0 = pl + (size_t)h * plHead + (size_t)min(r0, n - 1) * plP;
+  const float* pl1 = pl + (size_t)h * plHead + (size_t)min(r1, n - 1) * plP;
   // (BPF) a tile's copies: lane -> (row, 16-byte chunk) pairs, 16 rows x 16 chunks = 8 a lane; 4-byte copies when a row is not
   // 16-byte aligned (n % 4 or an odd head stride); past n zero-filled (the arithmetic masks those keys itself)
   static_assert(!PH || BPF, "singleAttnFusedK PH needs BPF");
-  const bool bv16 = PH ? ((n & 7) == 0) && ((plHead & 7) == 0) && ((reinterpret_cast<uintptr_t>(pl) & 15) == 0)
+  // (ChatGPT: the physical alignment is the pitch's; the bytes of a row's last chunk stay by the logical n)
+  const bool bv16 = PH ? ((plP & 7) == 0) && ((plHead & 7) == 0) && ((reinterpret_cast<uintptr_t>(pl) & 15) == 0)
                        : ((n & 3) == 0) && ((plHead & 3) == 0) && ((reinterpret_cast<uintptr_t>(pl) & 15) == 0);
   auto bIssueAt = [&](int kt, int hh, int ii0) {
     if constexpr (PH) {
@@ -4716,7 +4719,7 @@ __global__ void __launch_bounds__(256 * QG) singleAttnFusedK(const half* __restr
       for (int k = 0; k < 4; ++k) {
         const int idx = lane + 32 * k, row = idx >> 3, ch = idx & 7;
         const int gr = min(ii0 + row, n - 1);
-        const size_t off = (size_t)hh * plHead + (size_t)gr * n + kt + ch * 8;
+        const size_t off = (size_t)hh * plHead + (size_t)gr * plP + kt + ch * 8;
         const uint32_t so = (uint32_t)(row * 128 + ((ch ^ (row & 7)) << 4));
         if (bv16) {
           const int left = n - (kt + ch * 8), bytes = left >= 8 ? 16 : left > 0 ? left * 2 : 0;
@@ -4735,7 +4738,7 @@ __global__ void __launch_bounds__(256 * QG) singleAttnFusedK(const half* __restr
       for (int k = 0; k < 8; ++k) {
         const int idx = lane + 32 * k, row = idx >> 4, ch = idx & 15;
         const int gr = min(ii0 + row, n - 1);
-        const size_t off = (size_t)hh * plHead + (size_t)gr * n + kt + ch * 4;   // (an offset: no pointer formed past the end - ChatGPT)
+        const size_t off = (size_t)hh * plHead + (size_t)gr * plP + kt + ch * 4;   // (an offset: no pointer formed past the end - ChatGPT)
         const uint32_t dst = base + (uint32_t)(row * 256 + ((ch ^ ((row & 7) << 1)) << 4));
         if (bv16) {
           const int left = n - (kt + ch * 4), bytes = left >= 4 ? 16 : left > 0 ? left * 4 : 0;
@@ -5048,7 +5051,7 @@ float* singleTrack(float* single, const float* pair, const float* seqMask, int n
   static LF_TLS size_t stPlStride = 0;
   const bool plh = pair16 && stPlHalf(n, C, heads, d, extraBias, shardLo, parallel, std::is_same_v<T, half>) && !shortPair(pairs, C);
   // (pair16: captured before F32Scope clears PAIR16; float pair e.g. --save-embeddings / confidence f32 blocks has no lnh90K)
-  const size_t plStride = plh ? (pairs + 7) & ~size_t(7) : (pairs + 3) & ~size_t(3);     // (PLH: halves, 16-byte rows of heads)
+  const size_t plStride = stPlHeadStride(n, pairs, plh);     // (PLH: halves, 16-byte rows of heads; fable: or the pitched plane's)
   float* pl = phase == 2 ? plGiven : ST_PL_PRIVATE ? scratchNamed<float>(ST_SLOT ? "st.pl.fork1" : "st.pl.fork", plStride * heads)
                                                   : scratch<float>("st.pl", plStride * heads);
   if (phase == 3) {                    // (LNH: the logits are the next block's tin90K's - only their buffer and stride here)
@@ -5293,7 +5296,7 @@ void scheduleSingleTrack(float* pair, float* single, const float* seqMask, int n
       tin90::lnhPacked(Wh(B + ".singlePairLogitsProjection"), W(B + ".singlePairLogitsNormScale"), W(B + ".singlePairLogitsNormOffset"));
     float* pl = singleTrack<T>(single, pair, seqMask, n, C, Cs, B, extraBias, -1, 1);
     if (stLag(n)) {     // (AF3_ST_LAG: the second parity's logits made here too - a capture cannot grow a buffer; ChatGPT 21:42)
-      const size_t plStride2 = ((size_t)n * n + 7) & ~size_t(7);     // (align 8: enough for the f32 stride and AF3_ST_PLH's - ChatGPT)
+      const size_t plStride2 = std::max(((size_t)n * n + 7) & ~size_t(7), stPlHeadStride(n, (size_t)n * n, true));     // (align 8: enough for the f32 stride and AF3_ST_PLH's - ChatGPT; fable: and the pitched plane)
       scratchNamed<float>("st.pl.fork1", plStride2 * (size_t)M.meta(B + ".singleAttention.heads"));
     }
     SCRATCH_NS = "@side"; pt.side(true);
@@ -5337,7 +5340,7 @@ void scheduleSingleTrack(float* pair, float* single, const float* seqMask, int n
         const std::string A = B + ".singleAttention";
         const bool plh = stPlHalf(n, C, (int)M.meta(A + ".heads"), (int)M.meta(A + ".dimension"), extraBias, -1, false, true) &&
                          !shortPair(pairs, C);
-        tin90::LNH.out = pl; tin90::LNH.stride = plh ? (pairs + 7) & ~size_t(7) : (pairs + 3) & ~size_t(3); tin90::LNH.half = plh;
+        tin90::LNH.out = pl; tin90::LNH.stride = stPlHeadStride(n, pairs, plh); tin90::LNH.half = plh;
         tin90::LNH.fork = [=]() {
           const int k = tin90::stLateFor(n, fp8TriHopper(), lag);
           if (k > 0) { tin90::ST_LATE_FN = [=]() { forkRest(pl); }; tin90::ST_LATE_K = k; } else forkRest(pl);
@@ -5403,7 +5406,7 @@ void pairformerBlockAt(float* pair, float* single, const float* pairMask, const 
                            !shortPair(pairs, C);
           ft.lnhW = w;
           ft.lnhOut = pl;
-          ft.lnhStride = (long long)(plh ? (pairs + 7) & ~size_t(7) : (pairs + 3) & ~size_t(3));
+          ft.lnhStride = (long long)stPlHeadStride(n, pairs, plh);
           ft.lnhHalf = plh ? 1 : 0;
           ft.beforeLaunch = [lag, slot]() {
             tin90::stLateFlush();

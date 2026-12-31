@@ -837,6 +837,10 @@ void update(int s, const int* t) {
         ho_out = call("--src", src, "--slot", ho_ok, "--previous", base, "--host-only")
         if "Host-only built" not in ho_out or (base / ".sp/p0.o").stat().st_mtime_ns != p0_mtime_before:
             raise RuntimeError("Host-only relink failed or modified previous p0.o")
+        if (ho_ok / ".sp/fp8.log").exists():
+            raise RuntimeError("Host-only relink recompiled unchanged fp8pair.cu instead of reusing cached object")
+        if not (ho_ok / ".sp/extra_fp8pair.stamp.json").is_file():
+            raise RuntimeError("Host-only relink missing reused extra_fp8pair.stamp.json")
         if "host_only_sentinel_1" not in sp.check_output(["nm", str(ho_ok / "cf-af3-sp")], text=True):
             raise RuntimeError("Host-only relink did not link updated host code")
         if instructions(ho_ok) != instructions(base):
@@ -865,10 +869,19 @@ void update(int s, const int* t) {
         fp8_hdr.write_text('#pragma once\n#ifndef __CUDA_ARCH__\nextern "C" int verify_fp8_host_sentinel() { return 42; }\n#endif\n')
         ho_fp8 = tmp / "host-only-fp8-hdr"
         call("--src", src, "--slot", ho_fp8, "--previous", base, "--host-only")
+        if not (ho_fp8 / ".sp/fp8.log").is_file():
+            raise RuntimeError("Host-only relink did not recompile fp8pair.cu after header edit")
         nm_out = sp.check_output(["nm", str(ho_fp8 / "cf-af3-sp")], text=True)
         if "verify_fp8_host_sentinel" not in nm_out:
             raise RuntimeError("Host-only relink did not rebuild fp8pair.o with updated host header")
+        # Changing --split-compile on --host-only must invalidate cached extra objects (driver split affects codegen).
         fp8_hdr.write_text("#pragma once\n")
+        ho_sc = tmp / "host-only-split-compile"
+        call("--src", src, "--slot", ho_sc, "--previous", base, "--host-only", "--split-compile", "1")
+        if not (ho_sc / ".sp/fp8.log").is_file():
+            raise RuntimeError("Host-only relink reused fp8pair.o despite changed --split-compile")
+        if (ho_sc / ".sp/extra_fp8pair.stamp.json").read_bytes() == (base / ".sp/extra_fp8pair.stamp.json").read_bytes():
+            raise RuntimeError("Changed --split-compile produced identical extra stamp")
         print(
             "Split, worker limits, seeded build, overlap, assignment change, global change, invalid source, auxiliary failure, host-input check, host-only relink and replay passed."
         )

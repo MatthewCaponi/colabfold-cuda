@@ -99,8 +99,13 @@ def main():
         parser.error(str(exc))
 
     failed = []
+    moved = []
     try:
         for route in chosen:
+            msg = q["moved_to_tu"](files, route) if "moved_to_tu" in q else None
+            if msg:
+                moved.append(route)
+                continue
             try:
                 host = extract(q, files, route)
                 if args.compile:
@@ -115,11 +120,13 @@ def main():
         if bank is not None:
             bank.close()
     if bank is not None:
-        print(f"Reused {bank.hit} of {len(chosen)} launcher objects from cache.")
+        print(f"Reused {bank.hit} of {len(chosen) - len(moved)} launcher objects from cache.")
     action = "extraction and host listing" if args.relink else "extraction"
     if args.compile:
         action = "extraction and object compilation"
-    print(f"Passed {len(chosen) - len(failed)}/{len(chosen)} launcher checks ({action}).")
+    active_count = len(chosen) - len(moved)
+    extra = f" ({len(moved)} moved to native non-RDC TUs: {', '.join(moved)})" if moved else ""
+    print(f"Passed {active_count - len(failed)}/{active_count} active launcher checks ({action}){extra}.")
     if failed:
         print("Review the matching parser and launcher for " + ", ".join(failed), file=sys.stderr)
         return 1

@@ -16,6 +16,8 @@ struct Params {
   const float* gamma; const float* beta; const float* rowBias;
   long long rows; int tiles;
   int ho;                    // (claude, AF3_ST_PLH: out f16 - mo then a half map, the tile staged as [16][64] halves)
+  int pn, tpr;               // (fable: pn > 0 = pitched plane, mo = { pn columns, pn rows, 16 heads }, box { 64, 1, 16 }; the tiles
+                             // then go by token row, tpr = ceil(pn / 64) a row: tile t = pairs from pn * (t / tpr) + 64 * (t % tpr))
 };
 
 __global__ void __launch_bounds__(NTHR, 1) lnh90K(const __grid_constant__ Params p) {
@@ -43,11 +45,16 @@ __global__ void __launch_bounds__(NTHR, 1) lnh90K(const __grid_constant__ Params
   const int stride = (int)gridDim.x * R, first = (int)blockIdx.x * R + wg;
   const int nIter = first < p.tiles ? (p.tiles - first + stride - 1) / stride : 0;
   const bool issuer = wiw == 0 && lane == 0;
+  auto tBase = [&](int t) -> int {         // (the tile's first flat pair)
+    if (p.pn > 0) { const int i = t / p.tpr; return i * p.pn + (t - i * p.tpr) * 64; }
+    return t * 64;
+  };
   auto issue = [&](int k) {
     const int t = first + k * stride, s = wg * 2 + (k & 1);
     const uint32_t st = su(smem) + s * STG;
     barExpect(full + s, STG);
-    tma3(st, &p.mp, full + s, 0, t * 64); tma3(st + 8192, &p.mp, full + s, 64, t * 64);
+    const int b = tBase(t);
+    tma3(st, &p.mp, full + s, 0, b); tma3(st + 8192, &p.mp, full + s, 64, b);
   };
   if (issuer) { if (nIter > 0) issue(0); if (nIter > 1) issue(1); }
   barWait(wBar, 0);
@@ -57,7 +64,7 @@ __global__ void __launch_bounds__(NTHR, 1) lnh90K(const __grid_constant__ Params
   for (int k = 0; k < nIter; ++k) {
     const int t = first + k * stride, s = wg * 2 + (k & 1);
     const uint32_t st = su(smem) + s * STG;
-    const long long rA = (long long)t * 64 + 16 * wiw + g, rB = rA + 8;
+    const long long rA = (long long)tBase(t) + 16 * wiw + g, rB = rA + 8;
     const float bA = p.rowBias && rA < p.rows ? p.rowBias[rA] : 0.f, bB = p.rowBias && rB < p.rows ? p.rowBias[rB] : 0.f;
     float acc[8];
 #pragma unroll
@@ -143,6 +150,11 @@ __global__ void __launch_bounds__(NTHR, 1) lnh90K(const __grid_constant__ Params
     barSync(1 + wg);
     if (issuer) {
       if (k + 2 < nIter) issue(k + 2);     // (#768, reported by Zhen Cao: the stage's next tile only here - the fence and barrier above cover all four warps' reads of this one)
+      if (p.pn > 0) {                      // (pitched: the box starts 16-byte aligned at column 64 jt of row i; TMA clips it at the pitch,
+        const int i = t / p.tpr, jt = t - i * p.tpr;     // so the columns from n to the pitch take values nobody reads)
+        asm volatile("cp.async.bulk.tensor.3d.global.shared::cta.bulk_group [%0, {%2, %3, %4}], [%1];\n"
+                     :: "l"(&p.mo), "r"(su(Ys)), "r"(jt * 64), "r"(i), "r"(0) : "memory");
+      } else
       asm volatile("cp.async.bulk.tensor.3d.global.shared::cta.bulk_group [%0, {%2, %3, %4}], [%1];\n"
                    :: "l"(&p.mo), "r"(su(Ys)), "r"(t * 64), "r"(0), "r"(0) : "memory");
       asm volatile("cp.async.bulk.commit_group;\n" ::: "memory");
@@ -165,9 +177,27 @@ inline bool run(bool pair16, const float* x, const float* scale, const float* of
   p.mo = outHalf ? tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_FLOAT16, out, { rows, (uint64_t)N, 1 }, { stride * 2, stride * N * 2 }, { 64, 16, 1 }, CU_TENSOR_MAP_SWIZZLE_NONE)
                  : tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_FLOAT32, out, { rows, (uint64_t)N, 1 }, { stride * 4, stride * N * 4 }, { 64, 16, 1 }, CU_TENSOR_MAP_SWIZZLE_NONE);
   p.ho = outHalf ? 1 : 0;
+  p.pn = 0; p.tpr = 0;
+  {                                        // (fable: a pitched half plane - the stride names it, see stPlPitch)
+    const int nTok = (int)llround(sqrt((double)rows));
+    {                                      // (Claude: any other stride on a half plane fails loudly - a slice of rows never takes the pitched layout)
+      const bool flatStride = stride == rows || stride == ((rows + 7) & ~size_t(7));
+      const bool pitched = (size_t)nTok * nTok == rows && stPlPitch((long long)stride, nTok) != nTok;
+      if (outHalf && !flatStride && !pitched) {
+        fprintf(stderr, "lnh90K: a half plane of %zu rows with head stride %zu is neither flat nor a whole pitched plane\n", rows, (size_t)stride);
+        lfExit(1);
+      }
+    }
+    if (outHalf && (size_t)nTok * nTok == rows && stPlPitch((long long)stride, nTok) != nTok) {
+      const uint64_t P = (uint64_t)stPlPitch((long long)stride, nTok);
+      p.mo = tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_FLOAT16, out, { (uint64_t)nTok, (uint64_t)nTok, (uint64_t)N }, { P * 2, stride * 2 }, { 64, 1, 16 },
+                        CU_TENSOR_MAP_SWIZZLE_NONE);
+      p.pn = nTok; p.tpr = (nTok + 63) / 64;
+    }
+  }
   p.mw = tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_FLOAT16, ptc::kMajor(W, C, N), { (uint64_t)C, (uint64_t)N, 1 }, { (uint64_t)C * 2, (uint64_t)N * C * 2 },
                     { 64, 16, 1 }, CU_TENSOR_MAP_SWIZZLE_128B);
-  p.gamma = scale; p.beta = offset; p.rowBias = rowBias; p.rows = (long long)rows; p.tiles = (int)((rows + 63) / 64);
+  p.gamma = scale; p.beta = offset; p.rowBias = rowBias; p.rows = (long long)rows; p.tiles = p.pn > 0 ? p.pn * p.tpr : (int)((rows + 63) / 64);
   static const int sms = [] { int dev, s; CK(cudaGetDevice(&dev)); CK(cudaDeviceGetAttribute(&s, cudaDevAttrMultiProcessorCount, dev)); return s; }();
   static LF_TLS bool attr = false;
   if (!attr) { smemAttrNamed(lnh90K, (size_t)SMEM, "lnh90::lnh90K"); attr = true; }

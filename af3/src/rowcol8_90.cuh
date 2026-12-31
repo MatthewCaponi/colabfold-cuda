@@ -2977,7 +2977,8 @@ __global__ void __launch_bounds__(512, 1) goutTrans3TinE8KBoth(const __grid_cons
         chainE8_64h(h16B, fa8, loW + 512u, hiW);
         wgCommit();
         if (tp == 0 && H == 0 && p.lnhW && valid && rowI < p.n) {
-          const size_t posA = (size_t)rowI * p.n + jA, posB = (size_t)rowI * p.n + jB;
+          const size_t lnhP = (size_t)stPlPitch(p.lnhStride, p.n);     // (fable: the plane's row pitch, see stPlPitch)
+          const size_t posA = (size_t)rowI * lnhP + jA, posB = (size_t)rowI * lnhP + jB;
           if (p.lnhHalf) {
             half* o0 = reinterpret_cast<half*>(p.lnhOut) + (size_t)(2 * qE) * (size_t)p.lnhStride;
             half* o1 = o0 + 8 * (size_t)p.lnhStride;

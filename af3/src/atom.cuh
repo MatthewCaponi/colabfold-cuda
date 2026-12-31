@@ -3,7 +3,7 @@
 // Transcribed from src/af3/diffusion/{atom-conditioning,atom-encoder}-reference.js. f32.
 #pragma once
 #include "pairtrack.cuh"
-#include "atomffn90ln.cuh"   // (Hopper: the atom blocks' transition in one kernel)
+#include "atom90_host.cuh"   // (Hopper: the atom blocks' transition in one kernel; the kernels are atom90_tu.cu's)
 #include "../../plm/esm2.cuh"
 
 // The adaptive LayerNorm's two forms: AlphaFold 3's sigmoid(scale) * LN(x; eps 1e-5) + shift, and chai-1's

@@ -1058,11 +1058,3 @@ __global__ void __launch_bounds__(512, 1) atomQkv90LnTK(const __grid_constant__ 
 }
 static constexpr int Q4LNT_SMEM = 4 * 80 * 128 + 4 * WUP_B + 256;   // 172,288
 static_assert(4 * 80 * 272 <= 4 * WUP_B, "atomQkv90LnTK staging");
-
-// the 80-atom kernels when they shorten the critical path: rows a busiest SM runs, (waves x tile rows), fewer than at 64
-// (10,560 atoms on 132 SMs: 1 x 80 against 2 x 64; on 114 SMs both are two waves, 160 against 128, so the 64-row kernel)
-inline bool atomsAsN(size_t A) {
-  static const int sms = [] { int d, n; CK(cudaGetDevice(&d)); CK(cudaDeviceGetAttribute(&n, cudaDevAttrMultiProcessorCount, d)); return n; }();
-  const size_t w64 = ((A + 63) / 64 + sms - 1) / sms, w80 = ((A + 79) / 80 + sms - 1) / sms;
-  return w80 * 80 < w64 * 64;
-}
