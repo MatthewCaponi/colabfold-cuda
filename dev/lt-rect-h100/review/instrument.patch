@@ -1,0 +1,11 @@
+--- a/pair.cu
++++ b/pair.cu
+@@ -125,2 +125,3 @@
+             split > 1 || !attr(CUBLASLT_ALGO_CONFIG_TILE_ID, tile)) break;
++        tile = i == 0 ? CUBLASLT_MATMUL_TILE_336x64 : CUBLASLT_MATMUL_TILE_168x128;
+         if (i == 0) {
+@@ -132,3 +133,3 @@
+           pl.algo = res[i].algo;
+-          pl.ok = rectTook = true;
++          printf("HIT,%d\n",np); pl.ok = rectTook = true;
+           break;

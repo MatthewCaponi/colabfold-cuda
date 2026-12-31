@@ -1,5 +1,7 @@
 # BF16 batched GEMM tile selection on 132-SM Hopper
 
+[Review update](review/README.md) covers the additional exclusion in 838fbb4. The full-job measurements here are from 551b338. The production-selector rerun found no plan changes between those revisions.
+
 On one H100 SXM, the [narrow patch](narrow/experiment.patch) changes three padded matrix widths in the cuBLASLt 13.3.0 sweep. **No score claim.** None of the seven benchmark lengths changed its plan. Of [WARP's 21 C378 lengths](https://github.com/sokrypton/colabfold-agents/tree/main/lengths/c378), only 678 falls in the affected ranges. All timing reductions below use 100 × (1 − enabled time / comparison time). Positive means less time.
 
 ## How to read the trials
