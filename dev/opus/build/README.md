@@ -96,6 +96,20 @@ checks) and does not exercise the native TUs. The `7/7` active launcher checks i
 launchers keep their fixed 640-thread geometry; changing a launch bound and launch size alone does
 not make a kernel safe at the new size.
 
+## Check projection probes
+
+Run `python3 -B dev/opus/build/check-projections.py` with the initialized `cpp`
+submodule to check source extraction for the triangle input and grid output
+projections alongside a native E8 control. This needs neither CUDA nor a GPU.
+To check compilation and static instructions with the CUDA toolkit, run
+
+```bash
+python3 -B dev/opus/build/warp-quick.py --src "$PWD" --sass \
+  --probe 'tin90K<false,2,tin90::Params,true>' \
+  --probe 'goutTrans3F16K<gout90::ParamsTE,true,true,false,true,true,true,true,true>' \
+  --probe 'atomAttentionWg90E8K<6,false,true>'
+```
+
 ## Probe native E8 atom attention
 
 Use `atomAttentionWg90E8K<6,ORD0,KDA>` to compare registers, spills and static

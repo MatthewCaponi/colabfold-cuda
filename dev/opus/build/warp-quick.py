@@ -1013,8 +1013,41 @@ def affn_header(files, n, s, k):
     return out
 
 
+def split_projection_headers(files, n, s, k):
+    """Read device-only namespaces without pulling in the native host launchers."""
+    def device(header, ns):
+        src = get(files, header + "_dev")
+        start, end = f"namespace {ns} {{", f"}}  // namespace {ns}"
+        require(src.count(start) == src.count(end) == 1, "Unexpected namespace in " + header + "_dev.cuh")
+        return block(src, start, end)
+
+    h = (
+        pre(files)
+        + "#include <utility>\n#include <cuda/annotated_ptr>\n"
+        + block(dev_text(files, "flash"), "constexpr float LOG2E", ";")
+        + device("trans90", "tr90")
+        + device("gin90", "gin90")
+    )
+    if n == "tin90":
+        h += s[s.index("#ifndef OPUS_PF_TMAPS"):span(s, k)[0]]
+    else:
+        flash = dev_text(files, "flash90")
+        h += (
+            "namespace fl90 {\n"
+            + block(flash, "#define FL90_DEVI ", "\n")
+            + block(flash, "FL90_DEVI uint32_t expCarry2(", "\n")
+            + "}\n"
+            + device("gout90", "gout90")
+            + "namespace gout90 {\n"
+        )
+    require("__global__" not in h, "Unexpected kernel in projection helpers")
+    return h
+
+
 def grid_headers(files, n, s, k):
     """Dependencies of two fused projection kernels, without the host dispatch."""
+    if n == "tin90" and "af3/src/gin90_dev.cuh" in files:
+        return split_projection_headers(files, n, s, k)
     tr = get(files, "trans90")
     gin = get(files, "gin90")
     go = get(files, "gout90")
@@ -1060,6 +1093,8 @@ GT_LAUNCHER = "_ZN6gout9012runGateTransEPK6__halfS2_PKfPfimmb"
 
 def projection_headers(files, name, src, kernel_name):
     """Use exactly the layout and device helpers from the selected tree."""
+    if "af3/src/gout90_dev.cuh" in files:
+        return split_projection_headers(files, name, src, kernel_name)
     other = get(files, "goutggin90")
     h = grid_headers(files, "goutggin90", other, "goutgGin90K")
     h = h[:h.index(gg_layout(other))]
@@ -1289,11 +1324,11 @@ def tt8_pinned_stubs(p0, specs):
 
 
 def ln_trim_device(files, code):
-    """Only the 16-bit projection variants consume this piece of common.cuh."""
+    """Trim defaults and helpers can be split between kern_dev.cuh and common.cuh."""
     fxq = any(sym in code for sym in ("lnR<", "lnM<", "lnQ16<"))
     if not fxq and "lnTr16<" not in code:
         return code
-    c = get(files, "common")
+    c = dev_text(files, "common")
     mark = "#include <cstdint>\n"
     require(mark in code, "Missing type header for LNTRIM16")
     deps = block(c, "#ifndef AF3_LNTRIM16_T", "#endif")
@@ -1314,7 +1349,7 @@ def projection_device(files, code):
     if "pTrim16FxC(" in code:
         mark = "#include <cstdint>\n"
         require(mark in code, "Missing type header for pTrim16FxC")
-        fx = block(get(files, "common"), "__device__ __forceinline__ uint32_t pTrim16FxC(", "\n}")
+        fx = block(dev_text(files, "common"), "__device__ __forceinline__ uint32_t pTrim16FxC(", "\n}")
         code = code.replace(mark, mark + fx, 1)
     return code
 
