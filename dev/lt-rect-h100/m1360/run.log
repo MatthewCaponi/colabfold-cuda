@@ -1,0 +1,29 @@
+name, power.limit [W], driver_version
+NVIDIA H100 80GB HBM3, 700.00 W, 595.112.07
+Cuda compilation tools, release 13.2, V13.2.86
+Build cuda_13.2.r13.2/compiler.37953736_0
+130101 default
+lt off-grid bf16ContractLt m 1360: tile 201 taken (cuBLASLt 130101)
+tc16 cuBLASLt 130101: np 1360 ld 1408 -> plan tile 201 (off-grid 201)
+lt off-grid bf16ContractLt m 1360: tile 201 taken (cuBLASLt 130101)
+tc16 cuBLASLt 130101: np 1360 ld 1408 -> plan tile 201 (off-grid 201)
+130101 0
+tc16 cuBLASLt 130101: np 1360 ld 1408 -> plan tile 236
+tc16 cuBLASLt 130101: np 1360 ld 1408 -> plan tile 236
+130101 2
+lt off-grid bf16ContractLt m 1360: tile 201 taken (cuBLASLt 130101)
+tc16 cuBLASLt 130101: np 1360 ld 1408 -> plan tile 201 (off-grid 201)
+lt off-grid bf16ContractLt m 1360: tile 201 taken (cuBLASLt 130101)
+tc16 cuBLASLt 130101: np 1360 ld 1408 -> plan tile 201 (off-grid 201)
+130300 default
+tc16 cuBLASLt 130300: np 1360 ld 1408 -> plan tile 236 (off-grid: 201 not taken, old request)
+tc16 cuBLASLt 130300: np 1360 ld 1408 -> plan tile 236 (off-grid: 201 not taken, old request)
+130300 0
+tc16 cuBLASLt 130300: np 1360 ld 1408 -> plan tile 236
+tc16 cuBLASLt 130300: np 1360 ld 1408 -> plan tile 236
+130300 2
+lt off-grid bf16ContractLt m 1360: tile 201 taken (cuBLASLt 130300)
+tc16 cuBLASLt 130300: np 1360 ld 1408 -> plan tile 201 (off-grid 201)
+lt off-grid bf16ContractLt m 1360: tile 201 taken (cuBLASLt 130300)
+tc16 cuBLASLt 130300: np 1360 ld 1408 -> plan tile 201 (off-grid 201)
+PASS
