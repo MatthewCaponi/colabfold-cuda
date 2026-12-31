@@ -1,0 +1,37 @@
+n=1000 bt=0 seed=1222 reps=32 rounds=12
+check stock bytes=128000000 nan=0 different=0 nonzero=125394892 overflow=0 guards=ok
+check strip bytes=128000000 nan=0 different=0 nonzero=125394892 overflow=0 guards=ok
+check broken bytes=128000000 nan=0 different=21095331 nonzero=125395326 overflow=0 guards=ok
+n=1400 bt=0 seed=1222 reps=32 rounds=12
+check stock bytes=250880000 nan=0 different=0 nonzero=242927149 overflow=0 guards=ok
+check strip bytes=250880000 nan=0 different=0 nonzero=242927149 overflow=0 guards=ok
+n=600 bt=0 seed=1222 reps=32 rounds=12
+check stock bytes=46080000 nan=0 different=0 nonzero=45501449 overflow=0 guards=ok
+check strip bytes=46080000 nan=0 different=0 nonzero=45501449 overflow=0 guards=ok
+n=800 bt=0 seed=1222 reps=32 rounds=12
+check stock bytes=81920000 nan=0 different=0 nonzero=80173776 overflow=0 guards=ok
+check strip bytes=81920000 nan=0 different=0 nonzero=80173776 overflow=0 guards=ok
+n=1200 bt=0 seed=1222 reps=32 rounds=12
+check stock bytes=184320000 nan=0 different=0 nonzero=180950953 overflow=0 guards=ok
+check strip bytes=184320000 nan=0 different=0 nonzero=180950953 overflow=0 guards=ok
+n=400 bt=0 seed=1222 reps=32 rounds=12
+check stock bytes=20480000 nan=0 different=0 nonzero=20480000 overflow=0 guards=ok
+check strip bytes=20480000 nan=0 different=0 nonzero=20480000 overflow=0 guards=ok
+n=1000 bt=1 seed=1222 reps=32 rounds=12
+check stock bytes=128000000 nan=0 different=0 nonzero=125394892 overflow=0 guards=ok
+check strip bytes=128000000 nan=0 different=0 nonzero=125394892 overflow=0 guards=ok
+n=1400 bt=1 seed=1222 reps=32 rounds=12
+check stock bytes=250880000 nan=0 different=0 nonzero=242927149 overflow=0 guards=ok
+check strip bytes=250880000 nan=0 different=0 nonzero=242927149 overflow=0 guards=ok
+n=600 bt=1 seed=1222 reps=32 rounds=12
+check stock bytes=46080000 nan=0 different=0 nonzero=45501449 overflow=0 guards=ok
+check strip bytes=46080000 nan=0 different=0 nonzero=45501449 overflow=0 guards=ok
+n=800 bt=1 seed=1222 reps=32 rounds=12
+check stock bytes=81920000 nan=0 different=0 nonzero=80173776 overflow=0 guards=ok
+check strip bytes=81920000 nan=0 different=0 nonzero=80173776 overflow=0 guards=ok
+n=1200 bt=1 seed=1222 reps=32 rounds=12
+check stock bytes=184320000 nan=0 different=0 nonzero=180950953 overflow=0 guards=ok
+check strip bytes=184320000 nan=0 different=0 nonzero=180950953 overflow=0 guards=ok
+n=400 bt=1 seed=1222 reps=32 rounds=12
+check stock bytes=20480000 nan=0 different=0 nonzero=20480000 overflow=0 guards=ok
+check strip bytes=20480000 nan=0 different=0 nonzero=20480000 overflow=0 guards=ok

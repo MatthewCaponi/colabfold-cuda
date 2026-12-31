@@ -1,0 +1,32 @@
+Thu Dec 31 06:58:33 UTC 2026
+name, driver_version, memory.total [MiB], power.limit [W]
+NVIDIA H100 80GB HBM3, 595.112.07, 81559 MiB, 700.00 W
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2026 NVIDIA Corporation
+Built on Fri_May_08_10:53:34_AM_PDT_2026
+Cuda compilation tools, release 13.2, V13.2.86
+Build cuda_13.2.r13.2/compiler.37953736_0
+reader.cu: OK
+row_src.cuh: OK
+run.sh: OK
+
+real	0m37.947s
+user	0m42.103s
+sys	0m1.326s
+ceaa28d207b62f8759b58bfae046633178b3dac8b0a738d52840e520e9df3915  reader
+Thu Dec 31 06:59:11 UTC 2026
+
+real	0m0.764s
+user	0m0.058s
+sys	0m0.696s
+verified
+
+real	0m14.031s
+user	0m13.476s
+sys	0m0.558s
+Thu Dec 31 06:59:26 UTC 2026
+
+real	0m14.077s
+user	0m13.529s
+sys	0m0.554s
+Thu Dec 31 06:59:40 UTC 2026

@@ -1,0 +1,244 @@
+row_src.cuh(913): warning #177-D: variable "EXP_FMA" was declared but never referenced
+    constexpr int EXP_FMA = EXPF % 100; constexpr bool FZ = EXPF >= 100;
+                  ^
+          detected during:
+            instantiation of "void <unnamed>::run<L,E,Split,BT,SM>(<unnamed>::Test, progressive_row::Params &, __nv_bool) [with L=16, E=124, Split=false, BT=true, SM=221264]" at line 215 of reader.cu
+            instantiation of "void <unnamed>::dispatch<BT>(<unnamed>::Test, __nv_bool) [with BT=true]" at line 254 of reader.cu
+            instantiation of "void <unnamed>::benchmark<BT>(int, int) [with BT=true]" at line 314 of reader.cu
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+row_src.cuh(913): warning #177-D: variable "FZ" was declared but never referenced
+    constexpr int EXP_FMA = EXPF % 100; constexpr bool FZ = EXPF >= 100;
+                                                       ^
+          detected during:
+            instantiation of "void <unnamed>::run<L,E,Split,BT,SM>(<unnamed>::Test, progressive_row::Params &, __nv_bool) [with L=16, E=124, Split=false, BT=true, SM=221264]" at line 215 of reader.cu
+            instantiation of "void <unnamed>::dispatch<BT>(<unnamed>::Test, __nv_bool) [with BT=true]" at line 254 of reader.cu
+            instantiation of "void <unnamed>::benchmark<BT>(int, int) [with BT=true]" at line 314 of reader.cu
+
+row_src.cuh(915): warning #177-D: variable "LIST" was declared but never referenced
+    constexpr bool LIST = (EXPF >= 300);
+                   ^
+          detected during:
+            instantiation of "void <unnamed>::run<L,E,Split,BT,SM>(<unnamed>::Test, progressive_row::Params &, __nv_bool) [with L=16, E=124, Split=false, BT=true, SM=221264]" at line 215 of reader.cu
+            instantiation of "void <unnamed>::dispatch<BT>(<unnamed>::Test, __nv_bool) [with BT=true]" at line 254 of reader.cu
+            instantiation of "void <unnamed>::benchmark<BT>(int, int) [with BT=true]" at line 314 of reader.cu
+
+row_src.cuh(917): warning #177-D: variable "HOIST_U" was declared but never referenced
+    constexpr bool HOIST_U = SPARSE && (!PV8 || V8T);
+                   ^
+          detected during:
+            instantiation of "void <unnamed>::run<L,E,Split,BT,SM>(<unnamed>::Test, progressive_row::Params &, __nv_bool) [with L=16, E=124, Split=false, BT=true, SM=221264]" at line 215 of reader.cu
+            instantiation of "void <unnamed>::dispatch<BT>(<unnamed>::Test, __nv_bool) [with BT=true]" at line 254 of reader.cu
+            instantiation of "void <unnamed>::benchmark<BT>(int, int) [with BT=true]" at line 314 of reader.cu
+
+row_src.cuh(2346): warning #177-D: variable "EXP_FMA" was declared but never referenced
+    constexpr int EXP_FMA = EXPF % 100; constexpr bool FZ = EXPF >= 100;
+                  ^
+          detected during:
+            instantiation of "void <unnamed>::run<L,E,Split,BT,SM>(<unnamed>::Test, progressive_row::Params &, __nv_bool) [with L=16, E=124, Split=false, BT=true, SM=221264]" at line 215 of reader.cu
+            instantiation of "void <unnamed>::dispatch<BT>(<unnamed>::Test, __nv_bool) [with BT=true]" at line 254 of reader.cu
+            instantiation of "void <unnamed>::benchmark<BT>(int, int) [with BT=true]" at line 314 of reader.cu
+
+row_src.cuh(2346): warning #177-D: variable "FZ" was declared but never referenced
+    constexpr int EXP_FMA = EXPF % 100; constexpr bool FZ = EXPF >= 100;
+                                                       ^
+          detected during:
+            instantiation of "void <unnamed>::run<L,E,Split,BT,SM>(<unnamed>::Test, progressive_row::Params &, __nv_bool) [with L=16, E=124, Split=false, BT=true, SM=221264]" at line 215 of reader.cu
+            instantiation of "void <unnamed>::dispatch<BT>(<unnamed>::Test, __nv_bool) [with BT=true]" at line 254 of reader.cu
+            instantiation of "void <unnamed>::benchmark<BT>(int, int) [with BT=true]" at line 314 of reader.cu
+
+row_src.cuh(2348): warning #177-D: variable "LIST" was declared but never referenced
+    constexpr bool LIST = (EXPF >= 300);
+                   ^
+          detected during:
+            instantiation of "void <unnamed>::run<L,E,Split,BT,SM>(<unnamed>::Test, progressive_row::Params &, __nv_bool) [with L=16, E=124, Split=false, BT=true, SM=221264]" at line 215 of reader.cu
+            instantiation of "void <unnamed>::dispatch<BT>(<unnamed>::Test, __nv_bool) [with BT=true]" at line 254 of reader.cu
+            instantiation of "void <unnamed>::benchmark<BT>(int, int) [with BT=true]" at line 314 of reader.cu
+
+row_src.cuh(2350): warning #177-D: variable "HOIST_U" was declared but never referenced
+    constexpr bool HOIST_U = SPARSE && (!PV8 || V8T);
+                   ^
+          detected during:
+            instantiation of "void <unnamed>::run<L,E,Split,BT,SM>(<unnamed>::Test, progressive_row::Params &, __nv_bool) [with L=16, E=124, Split=false, BT=true, SM=221264]" at line 215 of reader.cu
+            instantiation of "void <unnamed>::dispatch<BT>(<unnamed>::Test, __nv_bool) [with BT=true]" at line 254 of reader.cu
+            instantiation of "void <unnamed>::benchmark<BT>(int, int) [with BT=true]" at line 314 of reader.cu
+
+row_src.cuh(3779): warning #177-D: variable "EXP_FMA" was declared but never referenced
+    constexpr int EXP_FMA = EXPF % 100; constexpr bool FZ = EXPF >= 100;
+                  ^
+          detected during:
+            instantiation of "void <unnamed>::run<L,E,Split,BT,SM>(<unnamed>::Test, progressive_row::Params &, __nv_bool) [with L=48, E=124, Split=true, BT=false, SM=221264]" at line 216 of reader.cu
+            instantiation of "void <unnamed>::dispatch<BT>(<unnamed>::Test, __nv_bool) [with BT=false]" at line 254 of reader.cu
+            instantiation of "void <unnamed>::benchmark<BT>(int, int) [with BT=false]" at line 314 of reader.cu
+
+row_src.cuh(3779): warning #177-D: variable "FZ" was declared but never referenced
+    constexpr int EXP_FMA = EXPF % 100; constexpr bool FZ = EXPF >= 100;
+                                                       ^
+          detected during:
+            instantiation of "void <unnamed>::run<L,E,Split,BT,SM>(<unnamed>::Test, progressive_row::Params &, __nv_bool) [with L=48, E=124, Split=true, BT=false, SM=221264]" at line 216 of reader.cu
+            instantiation of "void <unnamed>::dispatch<BT>(<unnamed>::Test, __nv_bool) [with BT=false]" at line 254 of reader.cu
+            instantiation of "void <unnamed>::benchmark<BT>(int, int) [with BT=false]" at line 314 of reader.cu
+
+row_src.cuh(3781): warning #177-D: variable "LIST" was declared but never referenced
+    constexpr bool LIST = (EXPF >= 300);
+                   ^
+          detected during:
+            instantiation of "void <unnamed>::run<L,E,Split,BT,SM>(<unnamed>::Test, progressive_row::Params &, __nv_bool) [with L=48, E=124, Split=true, BT=false, SM=221264]" at line 216 of reader.cu
+            instantiation of "void <unnamed>::dispatch<BT>(<unnamed>::Test, __nv_bool) [with BT=false]" at line 254 of reader.cu
+            instantiation of "void <unnamed>::benchmark<BT>(int, int) [with BT=false]" at line 314 of reader.cu
+
+row_src.cuh(3783): warning #177-D: variable "HOIST_U" was declared but never referenced
+    constexpr bool HOIST_U = SPARSE && (!PV8 || V8T);
+                   ^
+          detected during:
+            instantiation of "void <unnamed>::run<L,E,Split,BT,SM>(<unnamed>::Test, progressive_row::Params &, __nv_bool) [with L=48, E=124, Split=true, BT=false, SM=221264]" at line 216 of reader.cu
+            instantiation of "void <unnamed>::dispatch<BT>(<unnamed>::Test, __nv_bool) [with BT=false]" at line 254 of reader.cu
+            instantiation of "void <unnamed>::benchmark<BT>(int, int) [with BT=false]" at line 314 of reader.cu
+
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN15progressive_row6stripKILi48ELb1ELi128ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row6stripKILi48ELb1ELi128ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 10.463 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row16streamRows8_4x4KILi48ELb1ELi128ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row16streamRows8_4x4KILi48ELb1ELi128ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 9.479 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row6stripKILi32ELb1ELi127ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row6stripKILi32ELb1ELi127ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 9.179 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row16streamRows8_4x4KILi32ELb1ELi127ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row16streamRows8_4x4KILi32ELb1ELi127ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 9.502 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row6stripKILi32ELb1ELi126ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row6stripKILi32ELb1ELi126ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 6.023 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row16streamRows8_4x4KILi32ELb1ELi126ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row16streamRows8_4x4KILi32ELb1ELi126ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 5.513 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row6stripKILi64ELb1ELi126ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row6stripKILi64ELb1ELi126ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 6.247 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row16streamRows8_4x4KILi64ELb1ELi126ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row16streamRows8_4x4KILi64ELb1ELi126ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 6.331 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row7brokenKILi48ELb1ELi124ELb1ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row7brokenKILi48ELb1ELi124ELb1ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 10.314 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row6stripKILi48ELb1ELi124ELb1ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row6stripKILi48ELb1ELi124ELb1ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 9.747 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row16streamRows8_4x4KILi48ELb1ELi124ELb1ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row16streamRows8_4x4KILi48ELb1ELi124ELb1ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 9.934 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row6stripKILi16ELb1ELi124ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row6stripKILi16ELb1ELi124ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 9.410 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row16streamRows8_4x4KILi16ELb1ELi124ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row16streamRows8_4x4KILi16ELb1ELi124ELb0ELb1ELb1ELb0ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 9.203 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row6stripKILi48ELb1ELi128ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row6stripKILi48ELb1ELi128ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 10.304 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row16streamRows8_4x4KILi48ELb1ELi128ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row16streamRows8_4x4KILi48ELb1ELi128ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 10.263 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row6stripKILi32ELb1ELi127ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row6stripKILi32ELb1ELi127ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 10.005 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row16streamRows8_4x4KILi32ELb1ELi127ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row16streamRows8_4x4KILi32ELb1ELi127ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 9.976 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row6stripKILi32ELb1ELi126ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row6stripKILi32ELb1ELi126ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 5.665 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row16streamRows8_4x4KILi32ELb1ELi126ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row16streamRows8_4x4KILi32ELb1ELi126ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 6.443 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row6stripKILi64ELb1ELi126ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row6stripKILi64ELb1ELi126ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 6.480 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row16streamRows8_4x4KILi64ELb1ELi126ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row16streamRows8_4x4KILi64ELb1ELi126ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 6.497 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row6stripKILi48ELb1ELi124ELb1ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row6stripKILi48ELb1ELi124ELb1ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 9.946 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row16streamRows8_4x4KILi48ELb1ELi124ELb1ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row16streamRows8_4x4KILi48ELb1ELi124ELb1ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 10.004 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row6stripKILi16ELb1ELi124ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row6stripKILi16ELb1ELi124ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 9.179 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row16streamRows8_4x4KILi16ELb1ELi124ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row16streamRows8_4x4KILi16ELb1ELi124ELb0ELb1ELb1ELb1ELi2ELb1EEEvNS_6ParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 96 registers, used 1 barriers
+ptxas info    : Compile time = 9.494 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row6checkVEPKhS1_iPj' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row6checkVEPKhS1_iPj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 15 registers, used 0 barriers
+ptxas info    : Compile time = 0.180 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row8permuteVEPKhPhi' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row8permuteVEPKhPhi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 12 registers, used 0 barriers
+ptxas info    : Compile time = 0.111 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row11check_bytesEPKhS1_iPj' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row11check_bytesEPKhS1_iPj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 15 registers, used 0 barriers
+ptxas info    : Compile time = 0.131 ms
+ptxas info    : Compiling entry function '_ZN15progressive_row13random_inputsEPhiS0_iP6__halfiiijb' for 'sm_90a'
+ptxas info    : Function properties for _ZN15progressive_row13random_inputsEPhiS0_iP6__halfiiijb
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 0 barriers
+ptxas info    : Compile time = 0.415 ms
