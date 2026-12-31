@@ -1,0 +1,5 @@
+series,bits,sparse,toma,tokens,order,warm_per_arm,A_total_ms,A_trunk_ms,B_total_ms,B_trunk_ms,C_total_ms,C_trunk_ms,D_total_ms,D_trunk_ms,reduction_vs_A_pct,reduction_vs_C_pct,reduction_vs_D_pct,call2_pct,call3_pct
+test,16,0,0,893,ABCCBA,4,3294.85,2395.8,3259.175,2362.2,3286.7,2388.525,,,1.0828,0.8375,,1.0251,1.1406
+test,16,0,0,1107,ABCCBA,4,5270.675,4070.55,5276.625,4078.0,5335.65,4134.65,,,-0.1129,1.1062,,-0.0569,-0.1689
+v1loss,16,0,0,1341,ABBA,4,7753.25,6307.375,7939.875,6486.7,,,,,-2.4071,,,-2.4796,-2.3345
+v1loss,16,0,0,1065,ABBA,4,4872.875,3715.75,4966.7,3808.5,,,,,-1.9255,,,-1.9998,-1.8511

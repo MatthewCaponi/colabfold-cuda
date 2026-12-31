@@ -1,0 +1,5 @@
+series,bits,sparse,toma,tokens,order,warm_per_arm,A_total_ms,A_trunk_ms,B_total_ms,B_trunk_ms,C_total_ms,C_trunk_ms,D_total_ms,D_trunk_ms,reduction_vs_A_pct,reduction_vs_C_pct,reduction_vs_D_pct,call2_pct,call3_pct
+panel,16,0,0,678,ABBA,4,2032.125,1375.4,2010.775,1354.85,,,,,1.0506,,,1.0688,1.0324
+draw,16,0,0,654,ABBA,4,1954.25,1301.625,1932.675,1279.05,,,,,1.104,,,1.1667,1.0411
+draw,16,0,0,687,ABBA,4,2058.425,1399.275,2039.925,1379.95,,,,,0.8987,,,0.9291,0.8683
+draw,16,0,0,882,ABBA,4,3263.05,2373.175,3225.325,2339.025,,,,,1.1561,,,1.0699,1.2427

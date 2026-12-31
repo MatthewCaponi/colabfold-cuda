@@ -1,0 +1,55 @@
+diff --git a/af3/src/tricontract.cuh b/af3/src/tricontract.cuh
+index d037d8b..8b7b546 100644
+--- a/af3/src/tricontract.cuh
++++ b/af3/src/tricontract.cuh
+@@ -482,6 +482,41 @@ inline bool bf16ContractLt(int np, size_t cs, int C, float alpha, const __nv_bfl
+     const cublasStatus_t hs = cublasLtMatmulAlgoGetHeuristic(lt, pl.op, pl.l, pl.l, pl.l, pl.l, pref, wantTile ? 16 : 8, res, &got);
+     CB(cublasLtMatmulPreferenceDestroy(pref));
+     if (hs == CUBLAS_STATUS_NOT_SUPPORTED) got = 0; else CB(hs);
++    // AF3_TC16_LT_RECT=1 (off): H100 SXM, cuBLASLt 13.3.0. Rebalance the two
++    // wide x64 strips at equal area, or replace 320x128 by an exact 112x128
++    // cover. Use only the site's original list. Keep the leader otherwise.
++    bool rectTook = false;
++#if defined(CUBLAS_VERSION) && CUBLAS_VERSION == 130300
++    static const bool rect = getenv("AF3_TC16_LT_RECT") && atoi(getenv("AF3_TC16_LT_RECT")) == 1;
++    if (rect && !pl.ok && !wantTile && tileEnv < 0 && offEnv == 1 && !getenv("AF3_LT_PLAIN") &&
++        ltVer == 130300 && C == 128 && np >= 640 && np <= 1408 && np % 16 == 0 &&
++        ld == (np + 63) / 64 * 64 && cs == (size_t)ld * ld) {
++      int dev, sms;
++      CK(cudaGetDevice(&dev));
++      CK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
++      uint32_t target = 0;
++      for (int i = 0; sms == 132 && i < got; ++i) {
++        if (res[i].state != CUBLAS_STATUS_SUCCESS || res[i].workspaceSize) break;
++        auto attr = [&](cublasLtMatmulAlgoConfigAttributes_t key, uint32_t& v) {
++          size_t sz = 0;
++          return cublasLtMatmulAlgoConfigGetAttribute(&res[i].algo, key, &v, sizeof(v), &sz) == CUBLAS_STATUS_SUCCESS && sz == sizeof(v);
++        };
++        uint32_t id, split, tile;
++        if (!attr(CUBLASLT_ALGO_CONFIG_ID, id) || id != 66 || !attr(CUBLASLT_ALGO_CONFIG_SPLITK_NUM, split) ||
++            split > 1 || !attr(CUBLASLT_ALGO_CONFIG_TILE_ID, tile)) break;
++        if (i == 0) {
++          if (tile == CUBLASLT_MATMUL_TILE_336x64) target = CUBLASLT_MATMUL_TILE_168x128;
++          else if (tile == CUBLASLT_MATMUL_TILE_352x64) target = CUBLASLT_MATMUL_TILE_176x128;
++          else if (tile == CUBLASLT_MATMUL_TILE_320x128 && np % 112 == 0 && np % 128 == 0) target = CUBLASLT_MATMUL_TILE_112x128;
++          else break;
++        } else if (tile == target) {
++          pl.algo = res[i].algo;
++          pl.ok = rectTook = true;
++          break;
++        }
++      }
++    }
++#endif
+     for (int pass = wantTile ? 0 : 1; pass < 2 && !pl.ok; ++pass)
+       for (int i = 0; i < (pass == 0 ? got : std::min(got, 8)) && !pl.ok; ++i) {
+         if (res[i].state != CUBLAS_STATUS_SUCCESS || res[i].workspaceSize != 0) continue;
+@@ -498,7 +533,7 @@ inline bool bf16ContractLt(int np, size_t cs, int C, float alpha, const __nv_bfl
+       uint32_t tile = 0; size_t sz = 0;
+       if (pl.ok) cublasLtMatmulAlgoConfigGetAttribute(&pl.algo, CUBLASLT_ALGO_CONFIG_TILE_ID, &tile, sizeof(tile), &sz);
+       fprintf(stderr, "tc16 cuBLASLt %zu: np %d ld %d -> %s tile %u%s\n", ltVer, np, ld, pl.ok ? "plan" : "no plan", tile,
+-              offTook ? " (off-grid 201)" : plainTook ? " (off-grid: first plain tile)" : offList ? " (off-grid: 201 not taken, old request)" : wantTile ? " (measured tile asked)" : "");
++              rectTook ? " (compact)" : offTook ? " (off-grid 201)" : plainTook ? " (off-grid: first plain tile)" : offList ? " (off-grid: 201 not taken, old request)" : wantTile ? " (measured tile asked)" : "");
+     }
+     it = plans.emplace(std::make_tuple(np, ld, cs, C), pl).first;
+   }
