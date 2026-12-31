@@ -1,0 +1,56 @@
+--- a/af3/src/flash90_stream8.cuh
++++ b/af3/src/flash90_stream8.cuh
+@@ -1038,9 +1038,12 @@
+   auto itemMask = [&](int k, int q0, int row0, int h, bool isPair) __attribute__((always_inline)) -> uint32_t {
+     if constexpr (LIST) return jobs[64 + k]; else return getItemMask(q0, row0, h, isPair);
+   };
++  // A short tail is always present. Read count directly and keep the full-tail path intact.
++  constexpr bool LIST_COUNT = LIST && LAST < 64;
+   if (wg == 4) {
+     const uint32_t spFullM = (tiles >= 32) ? 0xffffffffu : ((1u << tiles) - 1u);
+-    const bool spLmCfg = SPARSE ? (reinterpret_cast<const uint32_t*>(p.qBias)[6] != 0u) : false;
++    // LIST requires splist::slotLaunch -> spReuse -> no landmarks.
++    const bool spLmCfg = (SPARSE && !LIST_COUNT) ? (reinterpret_cast<const uint32_t*>(p.qBias)[6] != 0u) : false;
+     asm volatile("setmaxnreg.dec.sync.aligned.u32 32;\n" ::: "memory");
+     // (fable #673, 8-bit: the bias plane is re-read by every row group of a head - last out of L2 while Q / K / V stream past.
+     //  The policy is made inside the request's asm block: held in a C++ variable it cost a 64-bit register for the whole body)
+@@ -1216,7 +1219,7 @@
+           const int qs = QSLOTS == 2 ? (k & 1) : 0;
+           const uint32_t qDst = qDst0 + (uint32_t)qs * (uint32_t)Q_TRIPLE;
+           if (k >= QSLOTS) barWait(qEmpty + qs, (uint32_t)((k / QSLOTS - 1) & 1));
+-          if constexpr (SPARSE) {
++          if constexpr (SPARSE && !LIST_COUNT) {
+             const uint32_t mTmp = itemMask(k, q0, row0, h, isPair);
+             const bool useLm = spLmCfg && (mTmp != spFullM);
+             wrSpMeta(qs, (((uint32_t)__popc(mTmp) + (useLm ? 1u : 0u)) << 1) | ((mTmp >> (tiles - 1)) & 1u));
+@@ -1259,9 +1262,11 @@
+         uint32_t spRem1 = 0u;
+         if constexpr (SPARSE) {
+           spRem1 = itemMask(k, q0, row0, h, isPair);
+-          const bool useLm = spLmCfg && (spRem1 != spFullM);
+-          wrSpMeta(qs, (((uint32_t)__popc(spRem1) + (useLm ? 1u : 0u)) << 1) | ((spRem1 >> (tiles - 1)) & 1u));
+-          wrSpMeta(4 + qs, useLm ? spRem1 : 0u);
++          if constexpr (!LIST_COUNT) {
++            const bool useLm = spLmCfg && (spRem1 != spFullM);
++            wrSpMeta(qs, (((uint32_t)__popc(spRem1) + (useLm ? 1u : 0u)) << 1) | ((spRem1 >> (tiles - 1)) & 1u));
++            wrSpMeta(4 + qs, useLm ? spRem1 : 0u);
++          }
+ #if LF_FL_SP_DYN
+           if constexpr (DYN_T) if (dynOn) wrSpMeta(2 + qs, (uint32_t)dynItem);
+ #endif
+@@ -1449,6 +1454,7 @@
+ #endif
+     const int qs = QSLOTS == 2 ? (k & 1) : 0;
+     const uint64_t qSlotOff = QSLOTS == 2 ? (uint64_t)((uint32_t)__shfl_sync(~0u, qs, 0) * ((uint32_t)Q_TRIPLE >> 4)) : 0ull;   // (address field, 16 B units)
++    const uint32_t listItem = LIST_COUNT ? jobs[64 + k] : 0u;
+     const uint64_t qd0 = qd0s + qSlotOff, qdBS0 = qdBS0s + qSlotOff;
+ #if LF_FL_SP_DYN
+     if (!(DYN_T && dynOn))     // (the ticket form waited for the slot in its loop head)
+@@ -1456,6 +1462,7 @@
+     barWait(qFull + qs, (uint32_t)((k / QSLOTS) & 1));
+     auto loadSpCnt = [&]() __attribute__((always_inline)) -> int {
+       if constexpr (!SPARSE) return tiles;
++      if constexpr (LIST_COUNT) return __popc(listItem);
+       return (int)(__shfl_sync(~0u, rdSpMeta(qs), 0) >> 1);
+     };
+     auto loadSpLastT = [&]() __attribute__((always_inline)) -> int {

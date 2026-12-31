@@ -1,0 +1,109 @@
+--- a/af3/src/flash90.cuh
++++ b/af3/src/flash90.cuh
+@@ -2302,7 +2302,7 @@
+     const auto* job = slot + SP_LIST_AT + (j >> 6)*128 + (j & 63);
+     const unsigned d = job[0];
+     if (!d) continue;
+-    const int w = d >> 16, off = (d & 65535u) - 16, task = off >> 5, qt0 = off & 31;
++    const int w = (is16 ? d : d & 0x007fffffu) >> 16, off = (d & 65535u) - 16, task = off >> 5, qt0 = off & 31;
+     const unsigned b = job[64];
+     const bool qtBad = is16 ? (qt0 >= tiles || qt0 + w > tiles + (w == 2 ? 1 : 0)) : (qt0 + w > tiles);
+     if (off < 0 || task >= n || w < 2 || w > 4 || qtBad ||
+--- a/af3/src/flash90_dev.cuh
++++ b/af3/src/flash90_dev.cuh
+@@ -134,7 +134,7 @@
+ // The planner of the balanced item lists, one CTA a slot (idea ORBIT, Matthew Caponi): cost of every CTA's list in four spans of waves, heavy spans
+ // paired with light ones twice, the slot's lists written; the consumer's own deal stays unless the estimated peak falls.
+ struct ItemPlanMem { uint32_t cost[4 * SP_LIST_MAX_G], index[4 * SP_LIST_MAX_G], halves[2 * SP_LIST_MAX_G], pid[2 * SP_LIST_MAX_G], next[SP_LIST_MAX_G], masks[SP_LIST_MAX_G * 64], peak[2], hole; };
+-template <class F> FL90_DEVI void itemPlanBody(ItemPlanMem& M, const uint32_t* table, uint32_t* slot, int G, F maskOf) {
++template <class F> FL90_DEVI void itemPlanBody(ItemPlanMem& M, const uint32_t* table, uint32_t* slot, int G, F maskOf, int listTiles8 = 0) {
+   auto& cost = M.cost; auto& index = M.index; auto& halves = M.halves; auto& pid = M.pid; auto& next = M.next; auto& masks = M.masks; auto& peak = M.peak; auto& hole = M.hole;
+   const int tid = threadIdx.x, NT = blockDim.x, K = (int)table[64 * G], span = (K + 3) / 4;
+   if (tid == 0) { peak[0] = peak[1] = 0u; hole = (K < 4) ? 1u : 0u; }
+@@ -185,6 +185,8 @@
+       const int src = k * G + (keep ? c : (int)((next[c] >> (8 * (k / span))) & 255u));
+       d = table[src]; m = masks[src];
+     }
++    // Only tag the final 8-bit list. Leave table, costs, sentinels and raw masks unchanged.
++    if (listTiles8 && d) d |= ((uint32_t)__popc(m) << 24) | (((m >> (listTiles8 - 1)) & 1u) << 23);
+     slot[SP_LIST_AT + 128 * c + k] = d; slot[SP_LIST_AT + 128 * c + 64 + k] = m;
+   }
+ }
+--- a/af3/src/flash90_items8.inc
++++ b/af3/src/flash90_items8.inc
+@@ -7,7 +7,8 @@
+       if (!d) return false;
+       const uint32_t w = (d & 0xffffu) - 16u;
+       h = (w >> 5) & 3u; row0 = (w >> 5) & ~3u; q0 = (w & 31u) * BQ;
+-      isPair = (d >> 16) == 2u || (!P8T && (d >> 16) == 3u);
++      const uint32_t nq = (d >> 16) & 7u;
++      isPair = nq == 2u || (!P8T && nq == 3u);
+       return true;
+     }
+     const int c = (int)blockIdx.x;
+--- a/af3/src/flash90_stream8.cuh
++++ b/af3/src/flash90_stream8.cuh
+@@ -1040,7 +1040,8 @@
+   };
+   if (wg == 4) {
+     const uint32_t spFullM = (tiles >= 32) ? 0xffffffffu : ((1u << tiles) - 1u);
+-    const bool spLmCfg = SPARSE ? (reinterpret_cast<const uint32_t*>(p.qBias)[6] != 0u) : false;
++    // LIST requires splist::slotLaunch -> spReuse -> no landmarks.
++    const bool spLmCfg = (SPARSE && (!LIST || LAST == 64)) ? (reinterpret_cast<const uint32_t*>(p.qBias)[6] != 0u) : false;
+     asm volatile("setmaxnreg.dec.sync.aligned.u32 32;\n" ::: "memory");
+     // (fable #673, 8-bit: the bias plane is re-read by every row group of a head - last out of L2 while Q / K / V stream past.
+     //  The policy is made inside the request's asm block: held in a C++ variable it cost a 64-bit register for the whole body)
+@@ -1216,7 +1217,7 @@
+           const int qs = QSLOTS == 2 ? (k & 1) : 0;
+           const uint32_t qDst = qDst0 + (uint32_t)qs * (uint32_t)Q_TRIPLE;
+           if (k >= QSLOTS) barWait(qEmpty + qs, (uint32_t)((k / QSLOTS - 1) & 1));
+-          if constexpr (SPARSE) {
++          if constexpr (SPARSE && !LIST) {
+             const uint32_t mTmp = itemMask(k, q0, row0, h, isPair);
+             const bool useLm = spLmCfg && (mTmp != spFullM);
+             wrSpMeta(qs, (((uint32_t)__popc(mTmp) + (useLm ? 1u : 0u)) << 1) | ((mTmp >> (tiles - 1)) & 1u));
+@@ -1259,9 +1260,11 @@
+         uint32_t spRem1 = 0u;
+         if constexpr (SPARSE) {
+           spRem1 = itemMask(k, q0, row0, h, isPair);
+-          const bool useLm = spLmCfg && (spRem1 != spFullM);
+-          wrSpMeta(qs, (((uint32_t)__popc(spRem1) + (useLm ? 1u : 0u)) << 1) | ((spRem1 >> (tiles - 1)) & 1u));
+-          wrSpMeta(4 + qs, useLm ? spRem1 : 0u);
++          if constexpr (!LIST) {
++            const bool useLm = spLmCfg && (spRem1 != spFullM);
++            wrSpMeta(qs, (((uint32_t)__popc(spRem1) + (useLm ? 1u : 0u)) << 1) | ((spRem1 >> (tiles - 1)) & 1u));
++            wrSpMeta(4 + qs, useLm ? spRem1 : 0u);
++          }
+ #if LF_FL_SP_DYN
+           if constexpr (DYN_T) if (dynOn) wrSpMeta(2 + qs, (uint32_t)dynItem);
+ #endif
+@@ -1449,6 +1452,7 @@
+ #endif
+     const int qs = QSLOTS == 2 ? (k & 1) : 0;
+     const uint64_t qSlotOff = QSLOTS == 2 ? (uint64_t)((uint32_t)__shfl_sync(~0u, qs, 0) * ((uint32_t)Q_TRIPLE >> 4)) : 0ull;   // (address field, 16 B units)
++    const uint32_t listItem = LIST ? jobs[k] : 0u;
+     const uint64_t qd0 = qd0s + qSlotOff, qdBS0 = qdBS0s + qSlotOff;
+ #if LF_FL_SP_DYN
+     if (!(DYN_T && dynOn))     // (the ticket form waited for the slot in its loop head)
+@@ -1456,10 +1460,12 @@
+     barWait(qFull + qs, (uint32_t)((k / QSLOTS) & 1));
+     auto loadSpCnt = [&]() __attribute__((always_inline)) -> int {
+       if constexpr (!SPARSE) return tiles;
++      if constexpr (LIST) return (int)(listItem >> 24);
+       return (int)(__shfl_sync(~0u, rdSpMeta(qs), 0) >> 1);
+     };
+     auto loadSpLastT = [&]() __attribute__((always_inline)) -> int {
+       if constexpr (!SPARSE || LAST < 64) return tiles - 1;
++      if constexpr (LIST) return ((listItem >> 23) & 1u) ? (tiles - 1) : 0;
+       return (__shfl_sync(~0u, rdSpMeta(qs), 0) & 1u) ? (tiles - 1) : 0;
+     };
+     auto applyLmMask = [&](uint32_t (&S)[16], auto nb0Tag, auto nb1Tag) __attribute__((always_inline)) {
+@@ -2217,7 +2223,7 @@
+   itemPlanBody(M, table, slot, G, [&](uint32_t d) -> uint32_t {
+     const uint32_t o = (d & 0xffffu) - 16u, nq = d >> 16;
+     return getItemMask((int)(o & 31u) * BQ, (int)((o >> 5) & ~3u), (int)((o >> 5) & 3u), nq == 2u || (!P8T && nq == 3u));
+-  });
++  }, tiles);
+ #endif
+ }
+ #undef LF_ITEM8_NAMES
