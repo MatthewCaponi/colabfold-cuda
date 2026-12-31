@@ -488,7 +488,7 @@ inline bool bf16ContractLt(int np, size_t cs, int C, float alpha, const __nv_bfl
     bool rectTook = false;
 #if defined(CUBLAS_VERSION) && CUBLAS_VERSION == 130300
     static const bool rect = getenv("AF3_TC16_LT_RECT") && atoi(getenv("AF3_TC16_LT_RECT")) == 1;
-    if (rect && !pl.ok && !wantTile && tileEnv < 0 && offEnv == 1 && !getenv("AF3_LT_PLAIN") &&
+    if (rect && !pl.ok && !wantTile && !ltBenchWidth(np) && tileEnv < 0 && offEnv == 1 && !getenv("AF3_LT_PLAIN") &&
         ltVer == 130300 && C == 128 && np >= 640 && np <= 1408 && np % 16 == 0 &&
         ld == (np + 63) / 64 * 64 && cs == (size_t)ld * ld) {
       int dev, sms;
