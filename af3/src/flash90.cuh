@@ -2465,6 +2465,7 @@ inline bool flQ8Slots2(int n, int lastKeys) {
   const int qt1 = (n + BQ - 1) / BQ;
   return env >= 0 ? env != 0 : (((n >= 577 && n <= 1408) || (n >= 385 && n <= 448)) && (qt1 != 16 || qPackedOn(n) || n == 984 || n == 992));   // (Danial Gharaie: 984/992; claude: 385..448 -0.84ms 6/6 SXM, 11/12 GH200)
 }
+#include "orbit8_host.cuh"
 template <int LAST>
 inline void streamRows8_4x4(const Params& p, int sms, bool useRh, int mode) {
   checkPvHaccScale(p.outSc, p.n, p.use195);
@@ -2497,6 +2498,7 @@ inline void streamRows8_4x4(const Params& p, int sms, bool useRh, int mode) {
     const size_t smem = smem1 + (two ? QS2_MORE : 0);
     static LF_TLS bool ready[4] = {false, false, false, false};
     if (!ready[two + 2 * fz]) { CK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem)); ready[two + 2 * fz] = true; }
+    if (sp && orbit8::run.enabled) kernel = orbit8::choose(kernel, ps, sms, smem);
     trunkPdlLaunchMask<3>(trunkPdlMask(true, ps.n), kernel, dim3((unsigned)std::min(ps.items, sms)), dim3(640), smem, ps);
   };
   auto goSplit = [&](auto efTag) {

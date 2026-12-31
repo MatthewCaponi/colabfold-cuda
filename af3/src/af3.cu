@@ -903,6 +903,7 @@ static int foldMain(int argc, char** argv) {
     double trunkThrownMs = 0;          // ...and the time of the run thrown away (the fold's trunk time includes it)
     if (trunkRedo && !pvRedo) fl90::PV_HACC_OFF = true;   // (an earlier seed's trunk of this fold overflowed: this one starts in the safe forms)
   trunkAgain:
+    fl90::orbit8::run.enabled = false;
     fl90::pvRollReset();
     // (#875: an f16 pair ends at 65,504 where bf16 did not. Only a pair FOUND non-finite at the trunk's end, below, is run in f32:
     // the usual overflow is an accumulator's, which the FP32 forms cure at 16 bits, and an f32 trunk is ~1.8x one of those)
@@ -970,6 +971,7 @@ static int foldMain(int argc, char** argv) {
     const int lastPass = M.flag("trunk.dialect.recycleFromInit") ? std::max(1, recycles) - 1 : recycles;
     if (tapContacts) TAP().reserve(lastPass + 1, (size_t)t.n * t.n);
     auto afterPass = [&](int pass) {
+      fl90::orbit8::end();
       if (!tapContacts) return;
       int bins = (int)M.meta("trunk.distogram.bins");
       size_t pairs = (size_t)t.n * t.n;
@@ -1437,6 +1439,8 @@ static int foldMain(int argc, char** argv) {
       opm0::pass(t, pass, lastPass);    // (fable #894: a first pass forgets an earlier run's kept update; the last pass keeps none)
       drawMsa(t);                   // (this pass's MSA rows, before - never inside - the captured graph)
       triP8OnPass(pass);
+      // Outside graph capture, on STREAM after the last selector and before any reuse.
+      fl90::orbit8::begin(t.n, pass, lastPass, wantSpReuse, wantSpSel);
       if (pass == 0) {
         // (Fable's CAP1: pass 0 sizes every scratch buffer the recycle passes ask for - nothing grew inside the capture at any
         // Bench7 length, both precisions - so pass 1 is the captured one and takes the captured passes' forms (the single track
