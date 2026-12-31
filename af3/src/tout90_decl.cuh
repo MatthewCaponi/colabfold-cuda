@@ -187,7 +187,11 @@ struct ParamsTG {
   CUtensorMap mtkK;
   uint8_t* lmKvDst = nullptr;
   int lmRg4 = 0;
+  // One bit per 64-key tile for each (four-row group, head). Null means dense.
+  const unsigned* orbitLive = nullptr;
+  CUtensorMap orbitK, orbitV;   // single-head views of mk8t and mv8t
 };
+static_assert(sizeof(ParamsTG) <= 4096, "producer argument size");
 template <bool K8, bool Q8, int LM = 0, bool E8 = false, bool NE = false, int SP = 0, bool KVRND = false, bool HACC = false, int RW = 2, int PROD_MODE = 0, bool QPK16 = false, bool TK = false, bool TG_OPT = false, bool LM64 = true, bool QPK8 = false, int KR = -1>
 __global__ void __launch_bounds__(RW * 128, 1) toutGin90K(const __grid_constant__ ParamsTG p);
 struct QkvS8W {

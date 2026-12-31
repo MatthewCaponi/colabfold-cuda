@@ -654,6 +654,15 @@ inline bool runGatedGin(const __nv_bfloat16* prod, const float* gc, const float*
           p.mv8t = tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_UINT32, buf, { 512, 8 * RT, 4 }, { 2048, 16384 * RT },
                               { 128, 4, 4 }, CU_TENSOR_MAP_SWIZZLE_NONE);
           p.kv8p = true;
+          if (cq && L == L4 && !useEdge) {
+            p.orbitLive = fl90::splist::orbit::bind(L, false);
+            if (p.orbitLive) {
+              p.orbitK = tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_UINT32, buf,
+                  { 128, 32 * RT, 4 }, { 512, 16384 * RT }, { 128, 4, 1 }, CU_TENSOR_MAP_SWIZZLE_NONE);
+              p.orbitV = tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_UINT32, buf,
+                  { 512, 8 * RT, 4 }, { 2048, 16384 * RT }, { 128, 4, 1 }, CU_TENSOR_MAP_SWIZZLE_NONE);
+            }
+          }
           if (fl90::SPARSE_PASS && !fl90::TRI_KEY_PASS && fl90::spLm64Env() > 0 && fl90::spLm64FuseEnv() > 0 &&
               (fl90::spModeEnv() == 1 || fl90::spModeEnv() == 9) && L >= fl90::spMinNEnv() && T >= 4 && T <= 32) {
             const int rg4Lm = L4 >> 2;

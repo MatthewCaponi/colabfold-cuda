@@ -1561,6 +1561,8 @@ static int foldMain(int argc, char** argv) {
       // alias padded pair/triangle scratch planes whose tail zeroing happens host-side on geomEnter/zeroedGt).
       const bool ttCanGraph = !TRUNK_TOMA_PLAN.staggerReady || (TRUNK_TOMA_PLAN.ph[0].nm == TRUNK_TOMA_PLAN.ph[1].nm);
       const bool useReuseGraph = !useTTGraph && wantSpReuse && !wantSpSel;
+      const bool orbitReuse = useReuseGraph && fl90::splist::orbit::enabled() && fp8TriHopper();
+      if (orbitReuse && fl90::splist::DIRTY) fl90::splist::orbit::st.stale = true;
       if (useReuseGraph) fl90::splist::plan(); else if (wantSpReuse) fl90::splist::DIRTY = true;     // (AF3_FL_SP_LIST: the masks are known, the stream is not captured yet)
       cudaGraphExec_t& activeGraph = useTTGraph ? ttGraph[ttSlot] : (useReuseGraph ? trunkGraphSpReuse : trunkGraph);
       // (nor protenix's: its MSA's row count and its dropout's key change pass to pass, which a replayed graph would fix)
@@ -1614,9 +1616,11 @@ static int foldMain(int argc, char** argv) {
         usedCapSplit = capSplit;
         cudaGraph_t g;
         CAP_SPLIT_AT = shardGraph ? -1 : capSplit; CAP_SPLIT_CNT = 0; CAP_SPLIT_A = nullptr; CAP_SPLIT_FAIL = false;
+        if (orbitReuse) fl90::splist::orbit::begin(t.n);
         CK(cudaStreamBeginCapture(STREAM, cudaStreamCaptureModeThreadLocal));
         recyclePass();
         CK(cudaStreamEndCapture(STREAM, &g));
+        if (orbitReuse) fl90::splist::orbit::finish();
         CAP_SPLIT_AT = -1;
         if (!useReuseGraph && !useTTGraph) trunkGraphA = CAP_SPLIT_A;
         const cudaError_t made = CAP_SPLIT_FAIL ? cudaErrorMemoryAllocation : cudaGraphInstantiate(&activeGraph, g, 0);
@@ -1655,6 +1659,7 @@ static int foldMain(int argc, char** argv) {
                 pass, (int)useTTGraph, ttSlot, curNm, justCaptured ? "capture" : "replay", usedCapSplit, (int)hasSplitA, (int)tci8::st().paused);
       }
       if (!useReuseGraph && !useTTGraph && trunkGraphA && !justCaptured) CK(cudaGraphLaunch(trunkGraphA, STREAM));
+      if (orbitReuse) fl90::splist::orbit::publish(t.n, pass);
       CK(cudaGraphLaunch(activeGraph, STREAM));
       if (rollLook) fl90::pvRollArm(pass);
       if (fl90::SPARSE_PASS) ++spPassIdx;

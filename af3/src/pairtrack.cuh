@@ -3035,6 +3035,7 @@ void pairUpdates(float* pair, const float* mask, int n, int C, const std::string
         if (R == (size_t)n && (!k8 || (q8 && (toutGinMode >= 2 || n >= std::max(tg8Min, FUSED_WIDE_MIN_TOKENS))))) {
           const int stride = gridBiasStride(n);
           const std::string gPre = pre + ".pairAttention1";
+          fl90::splist::orbit::armRow(gPre.c_str());
           const std::string qkvg = qkvgWeight(gPre, C, Wd, true);
           const std::string wb = paddedColumns(gPre + ".pairBiasProjection", C, heads, 16);
           half* tgBias = scratch<half>("tg.bias", (size_t)heads * n * stride);
@@ -3083,6 +3084,7 @@ void pairUpdates(float* pair, const float* mask, int n, int C, const std::string
   }
   tin90::stLateAt(1);
   triangle<T>(pair, mask, n, C, pre + ".triangleMultiplicationIncoming", false, divide); stage("tri.in");
+  fl90::splist::orbit::st.row = -1;
   tout90::FUSE_TIN8 = {};
   tout90::FUSE_TIN16 = {};
   if (!tout90::FUSE_GIN.done) {

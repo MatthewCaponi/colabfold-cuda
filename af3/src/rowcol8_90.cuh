@@ -54,7 +54,11 @@ struct ParamsGC8 {
   float q8s;            // 0.25f * qs
   uint8_t kvrnd8;       // #1163 analytic truncation mode
   bool qPk, swap;       // qPk: packed 4D Q8; swap: true => [h][i][j], false (biasT) => [h][j][i] coalesced
+  // One bit per 64-key tile for each (four-row group, head). Null means dense.
+  const unsigned* orbitLive = nullptr;
+  CUtensorMap orbitK, orbitV;   // single-head views of mk8t and mv8t
 };
+static_assert(sizeof(ParamsGC8) <= 4096, "producer argument size");
 
 struct ParamsGT3B8 {
   CUtensorMap mx, mp, mw, mwg, m1p, m2e;
@@ -836,6 +840,16 @@ __global__ void __launch_bounds__(512, 1) ginColOnly90K8(const __grid_constant__
 
     for (int k = 0; k < nIter; ++k) {
       const int t = first + k * stride, bT = t / p.n, ar = t - bT * p.n, b0 = bT * 64;
+      unsigned orbitHeads = 15u;
+      if constexpr (OPT && !LM) {
+        if (p.orbitLive) {
+          // Aligned to 16 bytes. All threads of a warpgroup see the same bits.
+          const uint4 live = reinterpret_cast<const uint4*>(p.orbitLive)[ar >> 2];
+          const unsigned tile = 1u << (bT);
+          orbitHeads = unsigned(!!(live.x & tile)) | (unsigned(!!(live.y & tile)) << 1)
+                     | (unsigned(!!(live.z & tile)) << 2) | (unsigned(!!(live.w & tile)) << 3);
+        }
+      }
       const int st = k & 1;
       uint8_t* sP  = sPAll + (wg * 2 + st) * LY::HTILE;
       const uint32_t sPu = su(sP);
@@ -981,7 +995,14 @@ __global__ void __launch_bounds__(512, 1) ginColOnly90K8(const __grid_constant__
         barSync(1 + wg);
         if (issuer) {
           const int z = (ar >> 2) * p.T + (bT), r = ar & 3;
-          tma3Store(&p.mk8t, sPu + 8192u, 0, 32 * z + 4 * r, 0);
+          if (orbitHeads == 15u) {
+            tma3Store(&p.mk8t, sPu + 8192u, 0, 32 * z + 4 * r, 0);
+          } else {
+          #pragma unroll
+            for (int h = 0; h < 4; ++h) if (orbitHeads & (1u << h)) {
+              tma3Store(&p.orbitK, sPu + 8192u + 2048u * h, 0, 32 * z + 4 * r, h);
+            }
+          }
           asm volatile("cp.async.bulk.commit_group;\n" ::: "memory");
         }
         if constexpr (LM) { lm64EmitK8(sK, p.lmKvDst, ar, bT, p.n, p.lmRg4, p.T, tid & 127); }
@@ -1020,7 +1041,14 @@ __global__ void __launch_bounds__(512, 1) ginColOnly90K8(const __grid_constant__
         barSync(1 + wg);
         if (issuer) {
           const int z = (ar >> 2) * p.T + (bT), r = ar & 3;
-          tma3Store(&p.mv8t, su(smem + LY::V_O + wg * 8192), 128 * r, 8 * z + 4, 0);
+          if (orbitHeads == 15u) {
+            tma3Store(&p.mv8t, su(smem + LY::V_O + wg * 8192), 128 * r, 8 * z + 4, 0);
+          } else {
+          #pragma unroll
+            for (int h = 0; h < 4; ++h) if (orbitHeads & (1u << h)) {
+              tma3Store(&p.orbitV, su(smem + LY::V_O + wg * 8192) + 2048u * h, 128 * r, 8 * z + 4, h);
+            }
+          }
           asm volatile("cp.async.bulk.commit_group;\n" ::: "memory");
         }
         if constexpr (LM) { lm64EmitV8T(smem + LY::V_O + wg * 8192, p.lmKvDst, ar, bT, p.n, p.lmRg4, p.T, tid & 127); barSync(1 + wg); }

@@ -2135,6 +2135,16 @@ __global__ void __launch_bounds__(RW * 128, 1) toutGin90K(const __grid_constant_
       const bool isEdge = !NE && (t >= p.bodyTiles);
       const int i  = (TG_OPT && NE) ? curI : (isEdge ? ((t - p.bodyTiles) * 4) : (t / p.bodyCols));
       const int j0 = (TG_OPT && NE) ? curJ0 : (isEdge ? (p.bodyCols * 64) : ((t % p.bodyCols) * 64));
+      unsigned orbitHeads = 15u;
+      if constexpr (TG_OPT && K8 && Q8 && E8 && NE && SP == 2 && RW == 3 && !TK && !LM64) {
+        if (p.orbitLive) {
+          // Aligned to 16 bytes. All threads of a warpgroup see the same bits.
+          const uint4 live = reinterpret_cast<const uint4*>(p.orbitLive)[i >> 2];
+          const unsigned tile = 1u << (j0 >> 6);
+          orbitHeads = unsigned(!!(live.x & tile)) | (unsigned(!!(live.y & tile)) << 1)
+                     | (unsigned(!!(live.z & tile)) << 2) | (unsigned(!!(live.w & tile)) << 3);
+        }
+      }
 
       uint32_t ax[KS][4];
       float sa = 0.f, sb = 0.f, va = 0.f, vb = 0.f;
@@ -2602,8 +2612,16 @@ __global__ void __launch_bounds__(RW * 128, 1) toutGin90K(const __grid_constant_
                   if (sKv8p) {
                     const int tOut = (tkSlot != -1000000) ? (-1 - tkSlot) : (j0 / 64);
                     const int z = (i >> 2) * p.k8tT + tOut, r = i & 3;
-                    asm volatile("cp.async.bulk.tensor.3d.global.shared::cta.bulk_group [%0, {%2, %3, %4}], [%1];\n"
-                                 :: "l"(&p.mk8t), "r"(su(Ys)), "r"(0), "r"(32 * z + 4 * r), "r"(0) : "memory");
+                    if (orbitHeads == 15u) {
+                      asm volatile("cp.async.bulk.tensor.3d.global.shared::cta.bulk_group [%0, {%2, %3, %4}], [%1];\n"
+                                   :: "l"(&p.mk8t), "r"(su(Ys)), "r"(0), "r"(32 * z + 4 * r), "r"(0) : "memory");
+                    } else {
+                    #pragma unroll
+                      for (int h = 0; h < 4; ++h) if (orbitHeads & (1u << h)) {
+                        asm volatile("cp.async.bulk.tensor.3d.global.shared::cta.bulk_group [%0, {%2, %3, %4}], [%1];\n"
+                                     :: "l"(&p.orbitK), "r"(su(Ys) + 2048u * h), "r"(0), "r"(32 * z + 4 * r), "r"(h) : "memory");
+                      }
+                    }
                   } else {
                     asm volatile("cp.async.bulk.tensor.4d.global.shared::cta.bulk_group [%0, {%2, %3, %4, %5}], [%1];\n"
                                  :: "l"(&p.mk8t), "r"(su(Ys)), "r"(0), "r"(0), "r"(4 * ((j0) / 64) + ((i) & 3)), "r"((i) & ~3) : "memory");
@@ -2723,8 +2741,16 @@ __global__ void __launch_bounds__(RW * 128, 1) toutGin90K(const __grid_constant_
                   if (sKv8p) {
                     const int tOut = (tkSlot != -1000000) ? (-1 - tkSlot) : (j0 / 64);
                     const int z = (i >> 2) * p.k8tT + tOut, r = i & 3;
-                    asm volatile("cp.async.bulk.tensor.3d.global.shared::cta.bulk_group [%0, {%2, %3, %4}], [%1];\n"
-                                 :: "l"(&p.mv8t), "r"(ysA), "r"(128 * r), "r"(8 * z + 4), "r"(0) : "memory");
+                    if (orbitHeads == 15u) {
+                      asm volatile("cp.async.bulk.tensor.3d.global.shared::cta.bulk_group [%0, {%2, %3, %4}], [%1];\n"
+                                   :: "l"(&p.mv8t), "r"(ysA), "r"(128 * r), "r"(8 * z + 4), "r"(0) : "memory");
+                    } else {
+                    #pragma unroll
+                      for (int h = 0; h < 4; ++h) if (orbitHeads & (1u << h)) {
+                        asm volatile("cp.async.bulk.tensor.3d.global.shared::cta.bulk_group [%0, {%2, %3, %4}], [%1];\n"
+                                     :: "l"(&p.orbitV), "r"(ysA + 2048u * h), "r"(128 * r), "r"(8 * z + 4), "r"(h) : "memory");
+                      }
+                    }
                   } else {
                     asm volatile("cp.async.bulk.tensor.3d.global.shared::cta.bulk_group [%0, {%2, %3, %4}], [%1];\n"
                                  :: "l"(&p.mv8t), "r"(ysA), "r"(0), "r"(2 * j0), "r"(i) : "memory");

@@ -2250,6 +2250,142 @@ inline Kern choose(const Params& p, const Fns& f, int grid) {     // the list ke
   if (SP_LIST_RESET || SPARSE_SELECT_PASS || !slotLaunch(p) || !f.list || !PLANNED[SP_SLOT] || !SLOT_CFG[SP_SLOT]) return nullptr;
   return (*CFGS)[SLOT_CFG[SP_SLOT] - 1].key == keyOf(p, f.tab, grid) ? f.list : nullptr;
 }
+// Included inside fl90::splist, after choose(). All state belongs to the
+// current worker just like the balanced-list planner. Never mutate a reader.
+namespace orbit {
+constexpr int pitch = 1408, workers = 132;
+static_assert(pitch <= SP_LIST_MAX_ROWS && workers <= SP_LIST_MAX_G);
+inline bool enabled() {
+  static const bool v = getenv("AF3_ORBIT_SELECTIVE") && atoi(getenv("AF3_ORBIT_SELECTIVE")) == 1;
+  return v;
+}
+inline bool audit() {
+  static const bool v = getenv("AF3_ORBIT_AUDIT") && atoi(getenv("AF3_ORBIT_AUDIT")) == 1;
+  return v;
+}
+struct State {
+  bool recording = false, stale = true, mismatch = false;
+  int row = -1, pending = -1, n = 0;
+  int config[SP_SLOTS] = {};
+  bool matched[SP_SLOTS] = {};
+};
+inline LF_TLS State st;
+inline LF_TLS uint32_t* masks = nullptr;
+struct Selection { unsigned char use[SP_SLOTS]; };
+
+// One CTA per direction/slot. Every output bit is rewritten, including
+// inactive slots, when a new generation of sparse lists is selected.
+static __global__ void unionK(const uint32_t* slots, uint32_t* live, Selection use, int n) {
+  const int id = blockIdx.x, lane = threadIdx.x;
+  const auto* slot = slots + (size_t)id * SP_SLOT_WORDS;
+  auto* out = live + id * pitch;
+  const int tiles = (n+63)/64;
+  if (!use.use[id] || slot[0] != 2 || slot[1] != 2 || slot[2] != (unsigned)tiles ||
+      slot[3] != 4 || slot[6]) {
+    for (int i = lane; i < n; i += blockDim.x) out[i] = ~0u;
+    return;
+  }
+  __shared__ unsigned bits[pitch], bad;
+  if (!lane) bad = 0;
+  for (int i = lane; i < n; i += blockDim.x) bits[i] = 0;
+  __syncthreads();
+  for (int j = lane; j < workers*64; j += blockDim.x) {
+    const auto* job = slot + SP_LIST_AT + (j >> 6)*128 + (j & 63);
+    const unsigned d = job[0];
+    if (!d) continue;
+    const int w = d >> 16, off = (d & 65535u) - 16, task = off >> 5;
+    const unsigned b = job[64];
+    if (off < 0 || task >= n || w < 2 || w > 4 || (off & 31)+w > tiles ||
+        (w == 2 && ((task & 4) || task+4 >= n)) || !b || (b >> tiles)) {
+      atomicExch(&bad, 1u);
+      continue;
+    }
+    atomicOr(bits+task, b);
+    if (w == 2) atomicOr(bits+task+4, b);
+  }
+  __syncthreads();
+  for (int i = lane; i < n; i += blockDim.x) if (!bits[i]) atomicExch(&bad, 1u);
+  __syncthreads();
+  for (int i = lane; i < n; i += blockDim.x) out[i] = bad ? ~0u : bits[i];
+}
+inline bool ready(int slot, int n) {
+  if (!CFGS || SP_LIST_RESET || !SPARSE_PASS || SPARSE_SELECT_PASS || SP_PROBE_PASS ||
+      !spReuse() || !(spListEnv() & 1) || PV_HACC_OFF || PV_HACC_HOLD || CONF_LAST_BLOCK ||
+      TRI_KEY_PASS || slot < 0 || slot >= SP_SLOTS || (slot >= SP_CONF_SLOT_BASE && slot < 112) ||
+      (slot >= 112 && (spWhereEnv() & 10) == 10) || !SP_CHOSEN[slot] ||
+      !PLANNED[slot] || !SLOT_CFG[slot]) return false;
+  const auto& k = (*CFGS)[SLOT_CFG[slot]-1].key;
+  return k.n == n && k.rows == n && k.heads == 4 && k.grid == workers && !k.nk;
+}
+inline void begin(int n) {
+  st = State{};
+  if (n < 600 || n > pitch || (n & 7) || !spReuse() || !(spListEnv() & 1)) return;
+  if (!masks) CK(cudaMalloc(&masks, SP_SLOTS*pitch*sizeof(uint32_t)));
+  st.recording = true;
+  st.n = n;
+}
+inline void armRow(const char* pre) {
+  if (!st.recording) return;
+  int blk = -1;
+  st.row = pairformerSparseEligible(pre, &blk) ? 2*blk : -1;
+}
+inline const unsigned* bind(int n, bool col) {
+  if (!st.recording || n != st.n) return nullptr;
+  const int id = col ? GATE_OUT.spKey : st.row;
+  if (id < 0 || (id & 1) != int(col) || !ready(id,n) || !ready(id^1,n)) return nullptr;
+  if (st.pending >= 0 || st.config[id]) { st.mismatch = true; return nullptr; }
+  st.config[id] = SLOT_CFG[id];
+  st.pending = id;
+  return masks + pitch*id;
+}
+// Only called once the existing 8-bit list dispatch has passed its full key
+// comparison. No work in a graph runs before this handshake has completed.
+inline void confirm(int id) {
+  if (!st.recording || st.pending < 0) return;
+  if (id != st.pending || st.config[id] != SLOT_CFG[id]) st.mismatch = true;
+  else st.matched[id] = true;
+  st.pending = -1;
+}
+inline void finish() {
+  if (st.pending >= 0) st.mismatch = true;
+  st.recording = false;
+  st.row = -1;
+}
+inline void publish(int n, int pass) {
+  if (!st.n || !masks) return;
+  if (st.stale) {
+    Selection use{};
+    static const bool full = getenv("AF3_ORBIT_FORCE_FULL") && atoi(getenv("AF3_ORBIT_FORCE_FULL")) == 1;
+    int count = 0;
+    if (!full && !st.mismatch && n == st.n) {
+      for (int s = 0; s < SP_SLOTS; s += 2) {
+        if (st.matched[s] && st.matched[s+1] && ready(s,n) && ready(s+1,n) &&
+            st.config[s] == SLOT_CFG[s] && st.config[s+1] == SLOT_CFG[s+1]) {
+          use.use[s] = use.use[s+1] = 1;
+          ++count;
+        }
+      }
+    }
+    unionK<<<SP_SLOTS, 256, 0, STREAM>>>(spSlotBase(), masks, use, st.n);
+    CK(cudaGetLastError());
+    st.stale = false;
+    if (audit()) {
+      std::vector<uint32_t> check(SP_SLOTS*pitch);
+      CK(cudaMemcpyAsync(check.data(), masks, check.size()*4, cudaMemcpyDeviceToHost, STREAM));
+      CK(cudaStreamSynchronize(STREAM));
+      unsigned kept = 0, total = 0;
+      const unsigned all = (1u << ((st.n+63)/64))-1;
+      for (int s = 0; s < SP_SLOTS; ++s) for (int i = 0; i < st.n; ++i) {
+        if (!use.use[s] && check[s*pitch+i] != ~0u) { fprintf(stderr, "invalid ORBIT fallback\n"); lfExit(1); }
+        if (use.use[s]) { kept += __builtin_popcount(check[s*pitch+i] & all); total += (st.n+63)/64; }
+      }
+      fprintf(stderr, "[ORBIT_PLAN] n=%d pass=%d pairs=%d mismatch=%d kept=%u total=%u full=%d\n",
+              n,pass,count,(int)st.mismatch,kept,total,(int)full);
+    }
+  }
+  if (audit()) fprintf(stderr, "[ORBIT_REUSE] n=%d pass=%d\n", n, pass);
+}
+} // namespace orbit
 // The 16-bit sparse launch: true = the list kernel ran. A selecting pass is recorded, and runs the ordinary kernel.
 template <int LAST, bool RHV, int EXPF, bool SPLIT, bool BTV, bool HPV, bool QPV> inline bool run16(const Params& ps, int sms, size_t smem) {
   if constexpr (EXPF == 2128 || EXPF == 2130 || EXPF == 2328) {
@@ -2973,6 +3109,7 @@ inline void streamRows8_4x4(const Params& p, int sms, bool useRh, int mode) {
         const int grid = std::min(ps.items, sms);
         if (SPARSE_SELECT_PASS) splist::record(ps, sl, grid);
         else if (splist::Kern lk = splist::choose(ps, sl, grid)) {
+          splist::orbit::confirm(SP_SLOT);
           static LF_TLS bool lkReady = false;
           if (!lkReady) { CK(cudaFuncSetAttribute(lk, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)(smem1 + QS2_MORE + 512))); lkReady = true; }
 #if LF_FL_SP_DYN
