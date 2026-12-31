@@ -1,0 +1,4 @@
+series,bits,sparse,toma,tokens,order,warm_per_arm,A_total_ms,A_trunk_ms,B_total_ms,B_trunk_ms,C_total_ms,C_trunk_ms,D_total_ms,D_trunk_ms,reduction_vs_A_pct,reduction_vs_C_pct,reduction_vs_D_pct,call2_pct,call3_pct
+primary,16,0,0,896,ABBABAAB,8,3305.3625,2405.1125,3265.7625,2368.45,,,,,1.1981,,,1.2181,1.1779
+primary,16,0,0,680,ABBABAAB,8,2042.9625,1384.4875,2026.8875,1368.7125,,,,,0.7868,,,0.7257,0.8482
+primary,16,0,0,655,ABBABAAB,8,1956.3,1302.6625,1937.175,1284.875,,,,,0.9776,,,0.8822,1.0732
