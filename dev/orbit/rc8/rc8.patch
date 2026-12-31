@@ -1,0 +1,238 @@
+diff --git a/af3/src/flash90_dev.cuh b/af3/src/flash90_dev.cuh
+--- a/af3/src/flash90_dev.cuh
++++ b/af3/src/flash90_dev.cuh
+@@ -45,6 +45,7 @@
+   float vScale = 1.f;        // (V written as vScale x V for PV_HACC headroom, undone in flash90 PV_HACC write-out; 1 whenever unscaled)
+   float vShift = 0.f;        // (V written as V + vShift, gout90::qkvVShift: subtracted in the PV_HACC write-outs; 0 whenever the producer folded none)
+   const half* Wq = nullptr; const float* gamma = nullptr; const float* beta = nullptr; const float* qb = nullptr;
++  struct Rc8Fork* fork8 = nullptr;  // host only, owned by the current pair block
+ };
+ constexpr size_t SP_SMP_HALVES = (size_t)4 * 32 * 4 * 2048;     // [head][query tile][sample][key]
+ // (#1244 host-only zero-launch selector reuse, mode 2 only: AF3_FL_SP_SEL = bitmask of sparse passes that run the selector
+diff --git a/af3/src/flash90.cuh b/af3/src/flash90.cuh
+--- a/af3/src/flash90.cuh
++++ b/af3/src/flash90.cuh
+@@ -3629,6 +3629,80 @@
+     }
+   }
+ }
++
++// AF3_RC8_OVERLAP=1. Fork only a captured dense row launch. Its input and
++// ginColOnly's output occupy disjoint halves of the existing tg.qkvg slab.
++struct Rc8Fork {
++  struct Lane { cudaStream_t row = nullptr; cudaEvent_t ready = nullptr, done = nullptr; };
++  Lane* lane = nullptr;
++  cudaStream_t main = nullptr;
++  const half* base = nullptr;
++  int col = 0;
++  size_t halfBytes = 0, liveBytes = 0;
++
++  static bool enabled() {
++    static const bool on = getenv("AF3_RC8_OVERLAP") && atoi(getenv("AF3_RC8_OVERLAP")) == 1;
++    return on;
++  }
++  static int split(const Params& p, int sms, int last, int stride) {
++    const int n = p.n, t = (n + 63) / 64;
++    static const bool custom = getenv("AF3_FL_P8T") || getenv("AF3_KVF") || getenv("AF3_B_HINT");
++    if (sms != 132 || n < 385 || n > 1280 || n % 8 || p.rows != n || p.heads != 4 ||
++        custom || !p.out8 || !p.pv8t || !p.kv8p || !p.k8t || p.nk || p.qBias || p.biasT ||
++        !p.use195 || p.outSc != 1.f || p.pv8Th != 12.5f || stride < n ||
++        !flQ8Slots2(n, last) || !flFrozen8(p, last) || (trunkPdlMask(true, n) & 24)) return 0;
++    // Fit to the 132-SM sweep. More key tiles need more row CTAs.
++    const int c = (712 + (t + 8) / 2) / (t + 8);
++    // Keep the selected specialization when changing the scheduler grid.
++    if (t == 16 && last == 48) {
++      Params a = p, b = p;
++      if (fillSplit16(a, sms, t) != fillSplit16(b, sms - c, t)) return 0;
++    }
++    if (t == 19 && last == 48 && (sms - c) % 5 == 0) return 0;
++    return c;
++  }
++  int start(const Params& p, int sms, int last, int stride, const half* q, const uint8_t* kv) {
++    const int c = split(p, sms, last, stride);
++    if (!c || lane || !q || !kv) return sms;
++    const size_t n = p.n, qBytes = 128 * n * n;
++    halfBytes = 512 * n * n;
++    liveBytes = qBytes + 16384 * size_t(kv8pRows(p.n)) * ((n + 63) / 64);
++    if (kv != reinterpret_cast<const uint8_t*>(q) + qBytes ||
++        liveBytes + 8 * n * stride > halfBytes) return sms;
++    static LF_TLS std::map<int, Lane> lanes;
++    int dev; CK(cudaGetDevice(&dev));
++    Lane& x = lanes[dev];
++    // Warm the stream and events in an eager pass. Never create resources
++    // inside a capture or fork eager kernels onto an auxiliary stream.
++    cudaStreamCaptureStatus status;
++    CK(cudaStreamIsCapturing(STREAM, &status));
++    if (status == cudaStreamCaptureStatusNone) {
++      if (!x.row) {
++        CK(cudaStreamCreateWithFlags(&x.row, cudaStreamNonBlocking));
++        CK(cudaEventCreateWithFlags(&x.ready, cudaEventDisableTiming));
++        CK(cudaEventCreateWithFlags(&x.done, cudaEventDisableTiming));
++      }
++      return sms;
++    }
++    if (status != cudaStreamCaptureStatusActive || !x.row) return sms;
++    lane = &x; main = STREAM; base = q; col = c;
++    CK(cudaEventRecord(x.ready, main));
++    CK(cudaStreamWaitEvent(x.row, x.ready, 0));
++    STREAM = x.row;
++    return sms - c;
++  }
++  void finishRow() {
++    if (!lane) return;
++    CK(cudaEventRecord(lane->done, STREAM));
++    STREAM = main;
++  }
++  void join() {
++    if (!lane) return;
++    CK(cudaStreamWaitEvent(main, lane->done, 0));
++    lane = nullptr; col = 0;
++  }
++  ~Rc8Fork() { join(); }
++};
+ 
+ template <int R, int NST, class OT, int MB = 1, int D = 32>
+ void runR(const half* qkvg, const half* bias, int stride, OT* out, int n, int heads, size_t rows, float scale, const float* qBias,
+@@ -4550,10 +4624,14 @@
+                   }
+                 }
+                 if (!spRan8 && SPARSE_PASS) ++SPARSE_DENSE_CALLS;
+-                if (last <= 16) streamRows8_4x4<16>(p, sms, useRh8, pvHaccMode8);
+-                else if (last <= 32) streamRows8_4x4<32>(p, sms, useRh8, pvHaccMode8);
+-                else if (last <= 48) streamRows8_4x4<48>(p, sms, useRh8, pvHaccMode8);
+-                else streamRows8_4x4<BK>(p, sms, useRh8, pvHaccMode8);
++                Rc8Fork* fork8 = GATE_OUT.fork8;
++                const int grid = fork8 && useRh8 && pvHaccMode8 == 3 && qCompact && v8tG.only && v8tT == qt1 && !spRan8
++                    ? fork8->start(p, sms, lastW8, stride, qkvg, v8tBuf) : sms;
++                if (last <= 16) streamRows8_4x4<16>(p, grid, useRh8, pvHaccMode8);
++                else if (last <= 32) streamRows8_4x4<32>(p, grid, useRh8, pvHaccMode8);
++                else if (last <= 48) streamRows8_4x4<48>(p, grid, useRh8, pvHaccMode8);
++                else streamRows8_4x4<BK>(p, grid, useRh8, pvHaccMode8);
++                if (fork8) fork8->finishRow();
+                 continue;
+               }
+               if (use4x3_8) {   // (three FP32 accumulators do not fit: else the 4x2 forms)
+diff --git a/af3/src/goutggin90.cuh b/af3/src/goutggin90.cuh
+--- a/af3/src/goutggin90.cuh
++++ b/af3/src/goutggin90.cuh
+@@ -236,7 +236,7 @@
+ 
+ inline bool runGinColOnly8(const float* pair, const float* gmQ, const float* btQ,
+                            const half* WqCol, const half* WbCol, half* out, half* bias,
+-                           int n, int stride, bool swapBias, float qs) {
++                           int n, int stride, bool swapBias, float qs, int colGrid = 0) {
+   fl90::V8T_BUF = nullptr; fl90::V8T_L = 0; fl90::V8T_T = 0; fl90::V8T_ONLY = false; fl90::V8T_BIAST = false;
+   fl90::BLK32K_BUF = nullptr; fl90::BLK32K_L = 0; fl90::BLK32K_T = 0; fl90::BLK32K_ONLY = false;
+   fl90::LM64_KV_BUF = nullptr; fl90::LM64_KV_L = 0;
+@@ -316,7 +316,7 @@
+   fl90::Q_COMPACT = true; fl90::Q_PACKED = qPk;
+   static const int sms = [] { int dev, s; CK(cudaGetDevice(&dev)); CK(cudaDeviceGetAttribute(&s, cudaDevAttrMultiProcessorCount, dev)); return s; }();
+   const bool pdl = (trunkPdlMask(true, n) & (1 << 4)) && pdlNow();
+-  rowcol8_90::launch_ginColOnly90K8(p, p.lmKvDst != nullptr, sms, STREAM, pdl);
++  rowcol8_90::launch_ginColOnly90K8(p, p.lmKvDst != nullptr, colGrid ? colGrid : sms, STREAM, pdl);
+   fl90::GATE_OUT.in = true;
+   fl90::GATE_OUT.k8 = true;
+   fl90::GATE_OUT.q8 = true;
+diff --git a/af3/src/pairtrack.cuh b/af3/src/pairtrack.cuh
+--- a/af3/src/pairtrack.cuh
++++ b/af3/src/pairtrack.cuh
+@@ -2320,7 +2320,7 @@
+ // Grid attention over the pair, rows (tr = false) or columns (tr = true), residual added.
+ template <class T>
+ void gridAttention(float* pair, const float* mask, int n, int C, int heads, int D,
+-                   const std::string& pre, bool tr, bool swapBias) {
++                   const std::string& pre, bool tr, bool swapBias, fl90::Rc8Fork* fork8 = nullptr) {
+   size_t pairs = (size_t)n * n; int Wd = heads * D;
+   if constexpr (std::is_same_v<T, half>) {
+     // three fused kernels (fusedtriangle.cuh): LN + the bias projection (head-major), then per
+@@ -2347,6 +2347,7 @@
+           heads == 4 && !outBias && !gateBias && n >= h90Min() && n >= fl90::qkv8MinL() &&
+           !fl90::PV_HACC_OFF && !fl90::PV_HACC_HOLD && !fl90::CONF_LAST_BLOCK && !fl90::TRI_KEY_PASS &&
+           !shortPair(pairs, C) && !mg::splitting(pair);
++      if (tr && fork8 && !rc8ColGin) fork8->join();
+       half* bias = fusedRowGin ? tout90::FUSE_GIN.bias
+                  : fusedColTout ? tout90::FUSE_GIN_COL.bias
+                  : fusedColGin ? gout90::FUSE_GIN.bias
+@@ -2481,6 +2482,7 @@
+         static const bool q8on = !(getenv("AF3_Q8") && !atoi(getenv("AF3_Q8")));
+         if (fl90::GATE_OUT.want && q8on) fl90::GATE_OUT.qs = 1.f / sqrtf((float)D) * LOG2E;
+         const bool whole = !lean && r0 == 0 && prs == pairs && C == 128 && Wd == 128;
++        if (tr && fork8 && (!whole || !fl90::GATE_OUT.want || qkvgOut != fork8->base)) fork8->join();
+         if (fusedRowGin && whole) {
+           fl90::GATE_OUT.in = true;
+           fl90::GATE_OUT.k8 = tout90::FUSE_GIN.k8;
+@@ -2534,8 +2536,24 @@
+           fl90::GATE_OUT.qb = gateBias ? gateBias - 3 * C : nullptr;
+           gout90::FUSE_GIN = {};
+         } else if (rc8ColGin && whole && fl90::GATE_OUT.want) {
+-          if (!gout90::runGinColOnly8(pair, W(pre + ".actNormScale"), W(pre + ".actNormOffset"),
+-                                      Wh(qkvg), Wh(wb), qkvgOut, bias, n, stride, swapBias, fl90::GATE_OUT.qs)) {
++          // Keep the original addresses for gridIn128, which can use the entire slab.
++          half* dst = qkvgOut;
++          half* db = bias;
++          const int col = fork8 ? fork8->col : 0;
++          if (col) {
++            dst += fork8->halfBytes / sizeof(half);
++            db = dst + fork8->liveBytes / sizeof(half);
++          }
++          const bool ok = gout90::runGinColOnly8(pair, W(pre + ".actNormScale"), W(pre + ".actNormOffset"),
++              Wh(qkvg), Wh(wb), dst, db, n, stride, swapBias, fl90::GATE_OUT.qs, col);
++          if (fork8) fork8->join();  // before column attention or any fallback write
++          if (ok) {
++            qkvgOut = dst; bias = db;
++            if (col) {
++              static const bool trace = getenv("AF3_RC8_TRACE") && atoi(getenv("AF3_RC8_TRACE"));
++              if (trace) fprintf(stderr, "RC8_OVERLAP n=%d row=%d col=%d\n", n, 132 - col, col);
++            }
++          } else {
+             CK(cudaMemsetAsync(bias, 0, (size_t)heads * n * stride * 2, STREAM));
+             gridIn128(pair, pre, qkvg, qkvgOut, n, 0, pairs, tr, Wh(wb), bias, heads, stride, tr && swapBias, kv8, gateBias,
+                       false, nullptr, r0 * n, r0 * n + prs);
+@@ -2567,6 +2585,9 @@
+                    : (gout90::FUSE_GIN.want && gout90::willGath8Gin16()))) ||
+               (!fp8TriHopper() && rcRow));
+         }
++        if (fork8 && rcRow && whole && fusedRowGin && !f8 && fl90::GATE_OUT.out8Want &&
++            fl90::GATE_OUT.k8 && fl90::GATE_OUT.q8 && fl90::compactQEnv() >= 2)
++          fl90::GATE_OUT.fork8 = fork8;
+         if (f8) flash8Run(qkvgOut, kv8, kv8 + prs * Wd, bias, stride, gathered, n, heads, rows, scale, nullptr);
+         else flashGrid<half>(qkvgOut, bias, stride, MASK_ALL_ONES ? nullptr : mask, gathered, n, heads, D, r0, rows, tr, scale);
+         if (gout90::FUSE_GIN.want) {
+@@ -3050,6 +3071,8 @@
+   bool transDone = false;
+   if (M.has(pre + ".pairAttention1.heads")) {
+     int heads = (int)M.meta(pre + ".pairAttention1.heads"), D = (int)M.meta(pre + ".pairAttention1.dimension");
++    fl90::Rc8Fork forkState;
++    fl90::Rc8Fork* fork8 = nullptr;
+     if constexpr (std::is_same_v<T, half>) {
+       const std::string colPre = pre + ".pairAttention2";
+       if (!mg::splitting(pair) && PAIR16 && C == 128 && heads == 4 && D == 32 && !RESIDUAL_INTO && MASK_ALL_ONES &&
+@@ -3109,13 +3132,18 @@
+         if ((rcCanK2 && (tout90::FUSE_GIN_COL.done || rcK2Only)) || rc8CanK2) {
+           gout90::ROWCOL.want = true;
+           gout90::FUSE_GIN.want = false;
++          if (rc8CanK2 && rc8CanColOnly && !rc8K2Only && fl90::Rc8Fork::enabled() &&
++              !lfmath::allowSpatt() && !lfmath::allowToma() && !lfmath::allowReducedWork() &&
++              !fl90::SPARSE_PASS && !releaseBetween && !TIGHT_STACK && mg::WORLD == 1 &&
++              pre.rfind("confidence.", 0) != 0)
++            fork8 = &forkState;
+         } else if (tout90::FUSE_GIN_COL.done) {
+           fprintf(stderr, "pairUpdates: toutGinBoth90 ran but K2 ROWCOL cannot arm (n=%d)\n", n); lfExit(1);
+         }
+       }
+     }
+     tin90::stLateAt(2);
+-    gridAttention<T>(pair, mask, n, C, heads, D, pre + ".pairAttention1", false, swap); stage("grid.row");
++    gridAttention<T>(pair, mask, n, C, heads, D, pre + ".pairAttention1", false, swap, fork8); stage("grid.row");
+     tout90::FUSE_GIN = {};
+     gout90::FUSE_GIN.want = false;
+     if constexpr (std::is_same_v<T, half>) {
+@@ -3205,7 +3233,7 @@
+         }
+       }
+     }
+-    gridAttention<T>(pair, mask, n, C, heads, D, pre + ".pairAttention2", true, swap); stage("grid.col");
++    gridAttention<T>(pair, mask, n, C, heads, D, pre + ".pairAttention2", true, swap, fork8); stage("grid.col");
+     if (gout90::ROWCOL.have) { fprintf(stderr, "pairUpdates: the row attention's output was never applied (row + column form, n=%d)\n", n); lfExit(1); }
+     if (tout90::FUSE_GIN_COL.done) { fprintf(stderr, "pairUpdates: toutGinBoth90 column outputs were never consumed (n=%d)\n", n); lfExit(1); }
+     gout90::ROWCOL = {};
