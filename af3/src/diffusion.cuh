@@ -5964,7 +5964,7 @@ void diffusionTransformer(float* act, const float* cond, const float* mask, int 
             const bool tokTakes16Qg8 =
                 (tok468On > 0 && tok468Qt1112On > 0 && tok5s2qOn > 0 && (qtDiff == 11 || qtDiff == 12) && sms >= 128) ||
                 (tok5s2qOn > 0 && sms >= 128 && (qtDiff == 16 || (tok5s2q800On >= 2 && qtDiff == 13) || (tok5s2qGenOn > 0 && (qtDiff == 14 || qtDiff == 15 || ((qtDiff == 11 || qtDiff == 12) && lastDiff <= 48))))) ||
-                (tok469_16On > 0 && tok5s3q16On > 0 && qtDiff == 19 && sms >= 132) ||
+                (tok469_16On > 0 && tok5s3q16On > 0 && ((qtDiff == 19 && sms >= 132) || (tk90::tok6wg2q16ExtUseB8(qtDiff) && sms >= 128))) ||
                 (tok5s3q16On > 0 && qtDiff >= 20 && qtDiff <= 22 && (lastDiff > 48 || tok5s3q16GenOn) && sms >= 128);
             const bool can16Qg8Base = diff16Qg8Env && tokTakes16Qg8 && !fp8TriHopper() && lfmath::allowApprox2() &&
                 tokV256 && !fl90::PV_HACC_OFF && !fl90::PV_HACC_HOLD && !shardedQ && !tok && !qkvOnly && !kqNorm &&

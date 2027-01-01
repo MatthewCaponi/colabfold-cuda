@@ -99,6 +99,19 @@ inline bool tokR4B8LongOn() { return (tokR4B8Bits() & 2) != 0; }
 // Unified 1-wave 128-CTA tok90_7wg600[_pv8t]K extension for QT=5..9 (257..576, excl. 385..400).
 // AF3_TOK_7WG_EXT: 0=off, 1=401..576 (QT 7..9), 2=257..384 + 401..576 (QT 5..9). Level-2 only.
 inline int tok7wgExtEnv() { static const int v = getenv("AF3_TOK_7WG_EXT") ? atoi(getenv("AF3_TOK_7WG_EXT")) : 2; return v; }
+// 16a2 128-CTA tok90_6wg2qK extension to QT=17,18 (1025..1152): 0=off, 1=QT17+18 B8+QG8, 2=QT17+18 plain, 3=QT18 B8+QG8, 4=QT18 plain
+inline int tok6wg2q16ExtEnv() { static const int v = getenv("AF3_TOK_6WG2Q16_1718") ? atoi(getenv("AF3_TOK_6WG2Q16_1718")) : 1; return v; }
+inline bool tok6wg2q16ExtTakes(int qt) {
+  const int e = tok6wg2q16ExtEnv();
+  if (e <= 0 || !lfmath::allowApprox2() || fl90::PV_HACC_OFF || fl90::PV_HACC_HOLD) return false;
+  if (qt == 18) return true;
+  if (qt == 17) return (e == 1 || e == 2);
+  return false;
+}
+inline bool tok6wg2q16ExtUseB8(int qt) {
+  const int e = tok6wg2q16ExtEnv();
+  return tok6wg2q16ExtTakes(qt) && (e == 1 || e == 3);
+}
 inline bool tok2x2Env();
 inline bool tok7wg600Env();
 inline bool vt8_7wgOn();
@@ -150,6 +163,7 @@ inline bool tok16B8Takes(int n, int heads) {
   const int qt = (n + BQ - 1) / BQ;
   if (qt == 10) return !(getenv("AF3_TOK_7WG_600") && !atoi(getenv("AF3_TOK_7WG_600")));
   if (qt >= 11 && qt <= 16) return true;
+  if ((qt == 17 || qt == 18) && tok6wg2q16ExtUseB8(qt)) return true;
   if (qt == 19) return tokDeviceSms() >= 132;
   if (qt >= 20) return true;   // (to tokMaxN() above: 22 tiles, 24 under --approx=2)
   return false;
@@ -1624,10 +1638,11 @@ inline void run2x2(const half* qkvg, const half* bias, int stride, half* out, in
   }
   static const int tok5s3q16Env = getenv("AF3_TOK_5S3Q") ? atoi(getenv("AF3_TOK_5S3Q")) : 1;
   static const int tok469_16Env = getenv("AF3_TOK_469") ? atoi(getenv("AF3_TOK_469")) : 1;
-  if (tok469_16Env > 0 && tok5s3q16Env > 0 && rows == 5 && heads == 16 && QT == 19 && sms >= 132 && usePvHacc && tokApMode == 2 && p.e8 == 0.f) {
+  const bool use6wg2q16 = (QT == 19 && sms >= 132) || (tok6wg2q16ExtTakes(QT) && sms >= 128);
+  if (tok469_16Env > 0 && tok5s3q16Env > 0 && rows == 5 && heads == 16 && use6wg2q16 && usePvHacc && tokApMode == 2 && p.e8 == 0.f) {
     Params6Wg2q p62{};
     static_cast<Params&>(p62) = p;
-    p62.items = 132;
+    p62.items = (QT == 19) ? 132 : 128;
     p62.mq32 = tokMap3(CU_TENSOR_MAP_DATA_TYPE_FLOAT16, qkvg, dims, strides, { 48, 64, 5 }, CU_TENSOR_MAP_SWIZZLE_128B, tokKvL2p(n));
     p62.mq1  = tokMap3(CU_TENSOR_MAP_DATA_TYPE_FLOAT16, qkvg, dims, strides, { 48, 64, 1 }, CU_TENSOR_MAP_SWIZZLE_128B, tokKvL2p(n));
     auto go62 = [&](auto lwTag, auto b8Tag, auto qg8Tag) {
@@ -1636,7 +1651,7 @@ inline void run2x2(const half* qkvg, const half* bias, int stride, half* out, in
       auto kernel = tok90_6wg2qK<decltype(lwTag)::value, B8, QG8>;
       static LF_TLS bool ready = false;
       if (!ready) { CK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)L::BYTES)); ready = true; }
-      pdlLaunch(kernel, dim3(132u), dim3(L::THREADS), (size_t)L::BYTES, p62);
+      pdlLaunch(kernel, dim3((unsigned)p62.items), dim3(L::THREADS), (size_t)L::BYTES, p62);
     };
     auto disp62 = [&](auto b8Tag, auto qg8Tag) {
       if (last <= 16)      go62(std::integral_constant<int, 16>{}, b8Tag, qg8Tag);
@@ -1644,7 +1659,8 @@ inline void run2x2(const half* qkvg, const half* bias, int stride, half* out, in
       else if (last <= 48) go62(std::integral_constant<int, 48>{}, b8Tag, qg8Tag);
       else                 go62(std::integral_constant<int, 64>{}, b8Tag, qg8Tag);
     };
-    if (can16Qg8) {
+    const bool allowB8_62 = (QT == 19) || tok6wg2q16ExtUseB8(QT);
+    if (allowB8_62 && can16Qg8) {
       set16B8Map(p62);
       const uint64_t w8 = (uint64_t)heads * D;
       p62.mq = tokMap3(CU_TENSOR_MAP_DATA_TYPE_UINT8, TOK90_Q8, { w8, (uint64_t)n, (uint64_t)rows }, { w8, (uint64_t)n * w8 }, { (uint32_t)D, 64u, 1u }, CU_TENSOR_MAP_SWIZZLE_NONE, tokKvL2p(n));
@@ -1652,7 +1668,7 @@ inline void run2x2(const half* qkvg, const half* bias, int stride, half* out, in
       p62.e8 = (float)(dTrim16(8) | (dTrim16(16) << 4));   // (#1131)
       TOK90_Q8_RAN = true; TOK90_G8_RAN = true;
       disp62(std::true_type{}, std::true_type{});
-    } else if (can16B8) { set16B8Map(p62); disp62(std::true_type{}, std::false_type{}); }
+    } else if (allowB8_62 && can16B8) { set16B8Map(p62); disp62(std::true_type{}, std::false_type{}); }
     else         disp62(std::false_type{}, std::false_type{});
     return;
   }

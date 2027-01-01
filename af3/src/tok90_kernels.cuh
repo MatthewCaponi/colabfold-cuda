@@ -10518,9 +10518,12 @@ __global__ void __launch_bounds__(Lay6Wg2q::THREADS, 1) tok90_6wg2qK(const __gri
   const bool isSpill = (item >= 128);
   const int hReg = item >> 3, bReg = item & 7;
   const int baseH = (item - 128) * 4;
+  const int nExtra = tiles - 16;   // 1 (QT=17), 2 (QT=18), 3 (QT=19)
+  const bool wg4HasA = (bReg < 3 * nExtra);
+  const bool wg4HasB = (bReg < 2 * nExtra);
   const int qt0 = 2 * bReg, qt1 = 2 * bReg + 1;
-  const int qt2 = (bReg < 6) ? (16 + (bReg >> 1)) : (10 + bReg);
-  const int e0 = (bReg < 6) ? (2 * (bReg & 1)) : 4;
+  const int qt2 = wg4HasB ? (16 + (bReg >> 1)) : (16 + (bReg - 2 * nExtra));
+  const int e0 = wg4HasB ? (2 * (bReg & 1)) : 4;
 
   // Prefill permanent 1/256 ONES (0x1c001c00) into SW128 hole chunk c=6 of all 3x5 KV planes!
   for (int idx = tid; idx < NKV * 5 * 64 * 4; idx += L::THREADS) {
@@ -10547,7 +10550,7 @@ __global__ void __launch_bounds__(Lay6Wg2q::THREADS, 1) tok90_6wg2qK(const __gri
         barInit(bFull + 2, 1); barInit(bEmpty + 2, 4);
         barInit(bFull + 3, 1); barInit(bEmpty + 3, 12);
       }
-      for (int s = 0; s < NKV; ++s) { barInit(kvFull + s, 1); barInit(kvEmpty + s, 24); }
+      for (int s = 0; s < NKV; ++s) { barInit(kvFull + s, 1); barInit(kvEmpty + s, wg4HasA ? 24 : 20); }
     }
     barInit(qFull, 4); barInit(g0Full, 1); barInit(g1Full, 1);
     asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
@@ -10559,8 +10562,10 @@ __global__ void __launch_bounds__(Lay6Wg2q::THREADS, 1) tok90_6wg2qK(const __gri
     tma3(su(smem) + 0u, &p.mb, bFull + 0, 0, qt0 * BQ, hReg);
     barExpect(bFull + 1, B_SLOT);
     tma3(su(smem) + (uint32_t)B_SLOT, &p.mb, bFull + 1, 0, qt1 * BQ, hReg);
-    barExpect(bFull + 2, B_SLOT);
-    tma3(su(smem) + 2u * (uint32_t)B_SLOT, &p.mb, bFull + 2, 0, qt2 * BQ, hReg);
+    if (wg4HasA) {
+      barExpect(bFull + 2, B_SLOT);
+      tma3(su(smem) + 2u * (uint32_t)B_SLOT, &p.mb, bFull + 2, 0, qt2 * BQ, hReg);
+    }
   }
   PDL_WAIT(); PDL_TRIGGER();
 
@@ -10614,7 +10619,6 @@ __global__ void __launch_bounds__(Lay6Wg2q::THREADS, 1) tok90_6wg2qK(const __gri
             tma3(gBase + (uint32_t)j * KV_B, &p.mg, g0Full, QG8 ? ((baseH + j) * D) : (3 * Wd + (baseH + j) * D), 18 * BQ, 4);
         }
       } else {
-        const bool wg4HasB = (bReg < 6);
         constexpr uint32_t Q1_TX = QG8 ? (KV_B / 2) : KV_B;
         if (pw == 0) {
           barExpect(qFull, 3 * Q1_TX);
@@ -10623,8 +10627,9 @@ __global__ void __launch_bounds__(Lay6Wg2q::THREADS, 1) tok90_6wg2qK(const __gri
           barExpect(qFull, 3 * Q1_TX);
           ldQ1(3, hReg, qt0, 3); ldQ1(4, hReg, qt1, 0); ldQ1(5, hReg, qt1, 1);
         } else if (pw == 2) {
-          barExpect(qFull, 3 * Q1_TX);
-          ldQ1(6, hReg, qt1, 2); ldQ1(7, hReg, qt1, 3); ldQ1(8, hReg, qt2, e0);
+          barExpect(qFull, (uint32_t)((wg4HasA ? 3 : 2) * Q1_TX));
+          ldQ1(6, hReg, qt1, 2); ldQ1(7, hReg, qt1, 3);
+          if (wg4HasA) ldQ1(8, hReg, qt2, e0);
         } else {
           barExpect(qFull, (uint32_t)((wg4HasB ? 3 : 2) * Q1_TX));
           if (wg4HasB) ldQ1(9, hReg, qt2, e0 + 1);
@@ -10644,14 +10649,14 @@ __global__ void __launch_bounds__(Lay6Wg2q::THREADS, 1) tok90_6wg2qK(const __gri
             advK();
           }
           barWait(kvEmpty + ks, kph ^ 1u);
-          barExpect(g0Full, 6 * Q1_TX);
+          barExpect(g0Full, (uint32_t)((wg4HasA ? 6 : 5) * Q1_TX));
           const uint32_t g0Base = su(smem) + L::KV_OFF + (uint32_t)ks * L::KV_SLOT;
           const int gCol = QG8 ? (hReg * D) : (3 * Wd + hReg * D);
           tma3(g0Base + 0u * KV_B, &p.mg, g0Full, gCol, qt0 * BQ, 0);
           tma3(g0Base + 1u * KV_B, &p.mg, g0Full, gCol, qt0 * BQ, 2);
           tma3(g0Base + 2u * KV_B, &p.mg, g0Full, gCol, qt1 * BQ, 0);
           tma3(g0Base + 3u * KV_B, &p.mg, g0Full, gCol, qt1 * BQ, 2);
-          tma3(g0Base + 4u * KV_B, &p.mg, g0Full, gCol, qt2 * BQ, e0);
+          if (wg4HasA) tma3(g0Base + 4u * KV_B, &p.mg, g0Full, gCol, qt2 * BQ, e0);
           tma3(g0Base + 5u * KV_B, &p.mg, g0Full, gCol, qt0 * BQ, 4);
           advK();
           barWait(kvEmpty + ks, kph ^ 1u);
@@ -10675,9 +10680,11 @@ __global__ void __launch_bounds__(Lay6Wg2q::THREADS, 1) tok90_6wg2qK(const __gri
                 if (t >= 2) barWait(bEmpty + base + 1, bph ^ 1u);
                 barExpect(bFull + base + 1, 4096);
                 tma3(su(smem) + (uint32_t)(base + 1) * 4096u, &p.mb, bFull + base + 1, t * BK, qt1 * BQ, hReg);
-                if (t >= 2) barWait(bEmpty + base + 2, bph ^ 1u);
-                barExpect(bFull + base + 2, 4096);
-                tma3(su(smem) + (uint32_t)(base + 2) * 4096u, &p.mb, bFull + base + 2, t * BK, qt2 * BQ, hReg);
+                if (wg4HasA) {
+                  if (t >= 2) barWait(bEmpty + base + 2, bph ^ 1u);
+                  barExpect(bFull + base + 2, 4096);
+                  tma3(su(smem) + (uint32_t)(base + 2) * 4096u, &p.mb, bFull + base + 2, t * BK, qt2 * BQ, hReg);
+                }
               }
             }
           } else {
@@ -10699,10 +10706,12 @@ __global__ void __launch_bounds__(Lay6Wg2q::THREADS, 1) tok90_6wg2qK(const __gri
                 tma3(su(smem) + (uint32_t)s1 * BIAS_B, &p.mb, bFull + s1, t * BK, qt1 * BQ, hReg);
               }
               advR3();
-              if (t > 0) barWait(bEmpty + 2, prevPh);
-              if (!(bPre0 && t == 0)) {
-                barExpect(bFull + 2, BIAS_B);
-                tma3(su(smem) + 2u * (uint32_t)BIAS_B, &p.mb, bFull + 2, t * BK, qt2 * BQ, hReg);
+              if (wg4HasA) {
+                if (t > 0) barWait(bEmpty + 2, prevPh);
+                if (!(bPre0 && t == 0)) {
+                  barExpect(bFull + 2, BIAS_B);
+                  tma3(su(smem) + 2u * (uint32_t)BIAS_B, &p.mb, bFull + 2, t * BK, qt2 * BQ, hReg);
+                }
               }
             }
           }
@@ -10713,7 +10722,7 @@ __global__ void __launch_bounds__(Lay6Wg2q::THREADS, 1) tok90_6wg2qK(const __gri
   }
 
   asm volatile("setmaxnreg.inc.sync.aligned.u32 80;\n" ::: "memory");
-  if (isSpill && wg >= 4) return;
+  if ((isSpill && wg >= 4) || (!isSpill && !wg4HasA && wg == 4)) return;
   const int warp = (tid >> 5) & 3, g = lane >> 2, tig = lane & 3;
   const float qs = p.scale * LOG2E;
   const int brow = warp * 16 + (lane & 7) + ((lane >> 3) & 1) * 8, bkb = lane >> 4;
@@ -10726,7 +10735,7 @@ __global__ void __launch_bounds__(Lay6Wg2q::THREADS, 1) tok90_6wg2qK(const __gri
   const int qB = isSpill ? 18 : ((wg < 2) ? qt0 : ((wg < 4 || wg == 5) ? qt1 : qt2));
   const int sA = isSpill ? 4 : ((wg == 0 || wg == 2) ? 0 : ((wg == 1 || wg == 3) ? 2 : ((wg == 4) ? e0 : 4)));
   const int sB = isSpill ? 4 : ((wg == 0 || wg == 2) ? 1 : ((wg == 1 || wg == 3) ? 3 : ((wg == 4) ? (e0 + 1) : 4)));
-  const bool hasB = !isSpill && (wg != 4 || bReg < 6);
+  const bool hasB = !isSpill && (wg != 4 || wg4HasB);
   const bool sameQ = !isSpill && (wg < 5) && hasB;
   const int bjA = isSpill ? 0 : ((wg < 2 || wg == 5) ? 0 : ((wg < 4) ? 1 : 2));
   const bool aInR3 = !isSpill && (bjA < 2);
