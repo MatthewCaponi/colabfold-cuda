@@ -4468,6 +4468,12 @@ int h90TriMin();
 """
     host+=block(c,"#ifndef LF_TLS","#endif")+block(c,"#define CK(","while (0)")
     host += tin_geom_hooks(c, s)
+    if "TOMA_MULT_SQRT" in s:
+        # Both launchers read the pointer set by the driver's TomaMultScope.
+        mult = "const float* TOMA_MULT_SQRT"
+        defs = re.findall(r"(?m)^inline [^;\n]*\bTOMA_MULT_SQRT\b[^;\n]*;", c)
+        require(defs == ["inline LF_TLS " + mult + " = nullptr;"], "Missing or ambiguous tin multiplier")
+        host += "extern LF_TLS " + mult + ";\n"
     host+=block(c,"template <class... KA, class... A>\ninline void pdlLaunch","\n}")
     host += trunk_launchers(c)
     host+=block(c,"inline bool fitsSmem(","\n")
@@ -4502,7 +4508,12 @@ int h90TriMin();
     host+="template <bool HALF_G = false>\n"+decl(s,"inline const half* packed4iFolded64(")
     host+=decl(s,"inline const uint4* lnhPacked(")+decl(s,"inline const uint8_t* tinE8Weight(")
     host+=decl(s,"inline bool tinE8On(")
-    if "inline bool edge513(" in s: host+=decl(s,"inline bool edge513(")   # (host helper since C164; older sources have none)
+    if "edgeWindow(" in s or "edge257(" in s:
+        # C431 shares this predicate with pairtrack. The driver may inline every call.
+        for sig in ("edge513()", "edge257()", "edgeWindow(int n, bool tinFast)"):
+            host += host_helper(s, "inline bool " + sig)
+    elif "inline bool edge513(" in s:  # C164 through C430
+        host += decl(s, "inline bool edge513(")
     host+=block(s,"struct LnhFuse {")+"extern LF_TLS LnhFuse LNH;\n"
     host+=block(s,"inline void lnhStandalone(","\n")+block(s,"inline bool lnhTake(","\n}")+block(s,"struct LnhForkAfter {")
     host+=s[a:b].rstrip()+";\n"
@@ -4520,7 +4531,7 @@ int h90TriMin();
     return host+"}\n",fp(clean)
 
 
-def tin90_state(driver, base):
+def tin90_state(driver, base, uses_multiplier):
     symbols = {"STREAM", "FORGET_HOOKS", "_ZN5tin903LNHE"}
     uses = set(capture(["nm", "-u", str(driver)]).split())
     shared = {
@@ -4529,6 +4540,8 @@ def tin90_state(driver, base):
     }
     if "GEOM_HOOKS" in uses:
         symbols.add("GEOM_HOOKS")
+    if uses_multiplier:
+        symbols.add("TOMA_MULT_SQRT")
     for sym in ("_ZN5tin905I8OUTE", "_ZN6lfmath12TRUNK_COARSEE"):
         if sym in shared or sym in uses:
             symbols.add(sym)
@@ -5368,7 +5381,7 @@ def stage_variants(base, inp, p0, exe, args, flags, wd, bank, inventory):
     if route == "tok400" and host != baseline and not args.list:
         require("tok90R400_128ctaB8K" in selected, "An R400 B8 trim change must rebuild its kernel")
     if route == "tin":
-        tin90_state(obj,p0)
+        tin90_state(obj, p0, "TOMA_MULT_SQRT" in host)
     if route == "gg":
         gg_state(obj,p0)
         if gg_bridge:

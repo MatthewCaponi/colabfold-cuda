@@ -153,5 +153,67 @@ class LauncherCache(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
 
 
+class TinLaunchers(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.q = runpy.run_path(str(HERE / "warp-quick.py"))
+        cls.files = cls.q["snapshot"](HERE.parents[2])
+
+    def test_edge_window(self):
+        key = "af3/src/tin90.cuh"
+        source = self.files[key]
+        dispatch = self.q["stage_dispatch"]
+        host, split = dispatch(self.files, "tin")
+        if b"edgeWindow(" not in source:
+            self.assertNotIn("edgeWindow(", host)
+            return
+        self.assertIn("edgeWindow(L, tinFast)", host)
+        for name in ("edge513", "edge257", "edgeWindow"):
+            marker = "inline bool " + name + "("
+            body = self.q["block"](source.decode(), marker, "\n}")
+            self.assertEqual(host.count(body), 1)
+            for replacement in ("", body + body):
+                edited = source.replace(body.encode(), replacement.encode())
+                with self.assertRaisesRegex(ValueError, "host helper"):
+                    dispatch({**self.files, key: edited}, "tin")
+        # The driver also uses the predicate. A change must invalidate the split.
+        edited = source.replace(b"AF3_TIN_EDGE257", b"TEST_TIN_EDGE257")
+        other, signature = dispatch({**self.files, key: edited}, "tin")
+        self.assertNotEqual(host, other)
+        self.assertNotEqual(split, signature)
+
+    def test_multiplier(self):
+        key = "af3/src/common.cuh"
+        decl = b"inline LF_TLS const float* TOMA_MULT_SQRT = nullptr;"
+        dispatch = self.q["stage_dispatch"]
+        host, _ = dispatch(self.files, "tin")
+        if b"TOMA_MULT_SQRT" not in self.files["af3/src/tin90.cuh"]:
+            self.assertNotIn("TOMA_MULT_SQRT", host)
+            return
+        self.assertIn("extern LF_TLS const float* TOMA_MULT_SQRT;", host)
+        self.assertEqual(host.count("p.multSqrt = TOMA_MULT_SQRT;"), 2)
+        self.assertNotIn("TOMA_MULT_SQRT =", host)
+        for replacement in (b"", decl + b"\n" + decl, decl.replace(b"LF_TLS ", b"")):
+            edited = self.files[key].replace(decl, replacement)
+            with self.assertRaisesRegex(ValueError, "tin multiplier"):
+                dispatch({**self.files, key: edited}, "tin")
+
+    def test_multiplier_ownership(self):
+        check = self.q["tin90_state"]
+        common = ["STREAM", "FORGET_HOOKS", "_ZN5tin903LNHE"]
+        current = common + ["TOMA_MULT_SQRT"]
+
+        def verify(used, shared, expected=True):
+            nm = Mock(side_effect=[" ".join(used), "\n".join("0 u " + s for s in shared)])
+            with patch.dict(check.__globals__, capture=nm):
+                check("launcher.o", "driver.o", expected)
+
+        verify(current, current)
+        verify(common, current, False)  # Older tin launcher with no multiplier.
+        for used, shared in ((common, current), (current, common)):
+            with self.assertRaisesRegex(ValueError, "shared tin job state"):
+                verify(used, shared)
+
+
 if __name__ == "__main__":
     unittest.main()
