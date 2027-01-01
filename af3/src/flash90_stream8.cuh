@@ -1597,7 +1597,7 @@ __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant
       if constexpr (IS_LAST) {
         const int baseJ = t * BK + 2 * tig;
 #pragma unroll
-        for (int nb = N / 8 - 2; nb < N / 8; ++nb) { // ChatGPT #307: LAST = ceil(last/16)*16
+        for (int nb = N == 48 ? 2 : N / 8 - 2; nb < N / 8; ++nb) { // ChatGPT #307: LAST = ceil(last/16)*16
           const int j = baseJ + nb * 8;
           if constexpr (SPARSE && LAST >= 64) {
             const uint32_t tmM = ((0u - (uint32_t)(j + 1 >= n)) & 0xffff0000u) | ((0u - (uint32_t)(j >= n)) & 0x0000ffffu);
@@ -1636,7 +1636,7 @@ __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant
       if constexpr (IS_LAST) {
         const int baseJ = t * BK + 2 * tig;
 #pragma unroll
-        for (int nb = N / 8 - 2; nb < N / 8; ++nb) {
+        for (int nb = N == 48 ? 2 : N / 8 - 2; nb < N / 8; ++nb) {
           const int j = baseJ + nb * 8;
           if constexpr (SPARSE && LAST >= 64) {
             const uint32_t tmM = ((0u - (uint32_t)(j + 1 >= n)) & 0xffff0000u) | ((0u - (uint32_t)(j >= n)) & 0x0000ffffu);
@@ -1827,7 +1827,7 @@ __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant
       if constexpr (IS_LAST) {
         const int baseJ = t * BK + 2 * tig;
 #pragma unroll
-        for (int nb = N / 8 - 2; nb < N / 8; ++nb) {
+        for (int nb = N == 48 ? 2 : N / 8 - 2; nb < N / 8; ++nb) {
           if (nb < 2 * LO || nb >= 2 * HI) continue;   // (only the blocks loaded here)
           const int j = baseJ + nb * 8;
           if constexpr (SPARSE && LAST >= 64) {

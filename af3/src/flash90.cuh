@@ -5479,6 +5479,7 @@ void runR(const half* qkvg, const half* bias, int stride, OT* out, int n, int he
                 if (qPacked && !p.qHp) { fprintf(stderr, "flash90: packed Q (AF3_Q_PACKED) not taken at %d tokens\n", n); lfExit(1); }
                 p.out8 = GATE_OUT.out8Want && GATE_OUT.in && !GATE_OUT.out && at == 0 && r == rows && rows == (size_t)n && heads == 4 && D == 32;
                 if (p.out8) GATE_OUT.out8 = true;
+                const int last = heads == 4 && D == 32 ? flTail8(n) : (n - 1) % BK + 1;   // (only this body masks the whole slack)
                 const int nTri = (4 - (qt1 % 4)) % 4;
                 p.items = ((qt1 - 3 * nTri) / 4 + nTri) * rg4 * heads;
                 const int lastW8 = (last <= 16) ? 16 : (last <= 32) ? 32 : (last <= 48) ? 48 : BK;
