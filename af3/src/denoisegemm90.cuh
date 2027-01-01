@@ -5604,7 +5604,7 @@ __global__ void __launch_bounds__(128 * NW, 1)
 fp8ZeroYTileK(const __grid_constant__ ZeroYP p) {
 #if defined(__CUDA_ARCH_FEAT_SM90_ALL)
   static_assert(NW == 1 || NW == 2 || NW == 3 || NW == 4, "fp8ZeroYTileK NW");
-  static_assert(BN == 96 || BN == 192 || BN == 256, "fp8ZeroYTileK BN");
+  static_assert(BN == 96 || BN == 128 || BN == 192 || BN == 256, "fp8ZeroYTileK BN");   // (128: one box, one accumulator set - fable, 1,025..1,408 rows)
   constexpr int BM = 64 * NW, BK = 128, AB = BM * BK, BB = BN * BK, SB = AB + BB;
   extern __shared__ __align__(1024) uint8_t sm[];
   uint8_t* sA = sm;
@@ -5615,7 +5615,7 @@ fp8ZeroYTileK(const __grid_constant__ ZeroYP p) {
   const int nch = KFIX > 0 ? (KFIX >> 7) : (p.K >> 7);
 
   auto loadB = [&](int s, int ch) {
-    if constexpr (BN == 96) {
+    if constexpr (BN == 96 || BN == 128) {
       tma_load_2d(sB + s * BB, &p.tmW, bars + s, ch * BK, n0);
     } else if constexpr (BN == 192) {
       tma_load_2d(sB + s * BB,           &p.tmW, bars + s, ch * BK, n0);
@@ -5720,7 +5720,12 @@ fp8ZeroYTileK(const __grid_constant__ ZeroYP p) {
     constexpr int SD = decltype(sdTag)::value;
     wgmma_fence();
     if constexpr (HACC8) {
-      if constexpr (BN == 96) {
+      if constexpr (BN == 128) {
+        wgmma_fp8_n128_h<SD>(accH, dA,        dB);
+        wgmma_fp8_n128_h<1> (accH, dA + 2ull, dB + 2ull);
+        wgmma_fp8_n128_h<1> (accH, dA + 4ull, dB + 4ull);
+        wgmma_fp8_n128_h<1> (accH, dA + 6ull, dB + 6ull);
+      } else if constexpr (BN == 96) {
         wgmma_fp8_n96_h<SD>(accH, dA,        dB);
         wgmma_fp8_n96_h<1> (accH, dA + 2ull, dB + 2ull);
         wgmma_fp8_n96_h<1> (accH, dA + 4ull, dB + 4ull);
@@ -5742,7 +5747,12 @@ fp8ZeroYTileK(const __grid_constant__ ZeroYP p) {
         wgmma_fp8_n128_h<1> (acc1H, dA + 6ull, dB1 + 6ull);
       }
     } else {
-      if constexpr (BN == 96) {
+      if constexpr (BN == 128) {
+        wgmma_fp8_n128<SD>(acc, dA,        dB);
+        wgmma_fp8_n128<1> (acc, dA + 2ull, dB + 2ull);
+        wgmma_fp8_n128<1> (acc, dA + 4ull, dB + 4ull);
+        wgmma_fp8_n128<1> (acc, dA + 6ull, dB + 6ull);
+      } else if constexpr (BN == 96) {
         wgmma_fp8_n96<SD>(acc, dA,        dB);
         wgmma_fp8_n96<1> (acc, dA + 2ull, dB + 2ull);
         wgmma_fp8_n96<1> (acc, dA + 4ull, dB + 4ull);
@@ -6216,7 +6226,7 @@ inline void launchFp8ZeroYTile(const uint8_t* x8, const uint8_t* w8Perm32, half*
   ZeroYP p{};
   p.warm = w8Perm32;
   makeMap2D(&p.tmX, CU_TENSOR_MAP_DATA_TYPE_UINT8, x8, K, hacc8 ? lm : M, (size_t)K, BK, NW == 1 ? 64 : (NW == 3 ? 96 : 128));
-  makeMap2D(&p.tmW, CU_TENSOR_MAP_DATA_TYPE_UINT8, w8Perm32, K, N, (size_t)K, BK, BN == 256 ? 128 : 96);
+  makeMap2D(&p.tmW, CU_TENSOR_MAP_DATA_TYPE_UINT8, w8Perm32, K, N, (size_t)K, BK, (BN == 256 || BN == 128) ? 128 : 96);
   p.out = out; p.M = M; p.N = N; p.K = K; p.alpha = alpha; p.liveM = lm;
   const dim3 gr((unsigned)((M + BM - 1) / BM), (unsigned)(N / BN));
   const bool nf = zyNFastOn() && N == 768 && M > N && ((gr.y & 1u) != 0u); p.nFast = nf ? 1 : 0;
@@ -8975,6 +8985,19 @@ inline int zy8N96(int M) {
   if ((on & 2) && M > 1408 && use522Ct8(M) && ((M + 127) / 128) * 8 <= smCount()) return 2;
   return 0;
 }
+// (fable 01-01, length generality: the one-wave tile form past 1,024 rows. zy8N96 ends where eight column tiles a row tile no
+//  longer fit the card (17 x 8 = 136 blocks at 1,025 rows, 132 SMs). With 128-column tiles a row tile needs six blocks, so one
+//  wave holds while 6 x row tiles <= SMs: 22 row tiles = 1,408 rows on 132. The same kernel as the 96-column form (its staging
+//  and early fetches), the same products in the same order, f32 sums: bytes unchanged. It replaces the 128 x 64 two-warpgroup
+//  and 64 x 128 one-warpgroup forms of this row band (the M <= 1408 branches below), so the band's bound is theirs.
+//  GH200 #2, 8-bit dense R10 S5 T200 warm, diffusion ms, equal bytes: 208 tokens (1,040 rows) 186.6 -> 181.0. Stages as the
+//  96-column form (7 out / 6 down; 6 out is level, 8 down slower). The test is the tile count itself, not !zy8N96(M), so
+//  AF3_ZY8_N96=0 still shows the forms below at <= 1,024 rows. AF3_ZY8_N128=0: those forms)
+inline bool zy8N128(int M) {
+  static const bool on = !(getenv("AF3_ZY8_N128") && !atoi(getenv("AF3_ZY8_N128")));
+  const int mt = (M + 63) / 64;
+  return on && M >= ZY_LO && M <= 1408 && mt * 8 > smCount() && mt * 6 <= smCount();
+}
 inline void runFp8OutZy(const uint8_t* x8, const uint8_t* w8Perm32, half* out, int M, float alpha, int liveM = -1) {
   if (toma_short90::short132On() && M >= ZY_LO && M <= 528 && smCount() >= 132) {
     toma_short90::launchFp8OutDown64x48(x8, w8Perm32, out, M, 768, alpha, pdlNow(), STREAM);
@@ -8987,6 +9010,7 @@ inline void runFp8OutZy(const uint8_t* x8, const uint8_t* w8Perm32, half* out, i
     if (n96 == 1) launchFp8ZeroYTile<1, 96, 7, 768>(x8, w8Perm32, out, M, 768, 768, alpha, liveM);
     else          launchFp8ZeroYTile<2, 96, 5, 768>(x8, w8Perm32, out, M, 768, 768, alpha, liveM);
   }
+  else if (zy8N128(M)) launchFp8ZeroYTile<1, 128, 7, 768>(x8, w8Perm32, out, M, 768, 768, alpha, liveM);
   else if (M <= 1408 && out8N64 && ((M + 127) / 128) * 12 <= smCount())
     launchFp8ZeroY2WgN64<6, 768>(x8, w8Perm32, out, M, 768, 768, alpha);
   else if (M <= 1408) launchFp8ZeroY1Wg<6, 768>(x8, w8Perm32, out, M, 768, 768, alpha);
@@ -9021,6 +9045,7 @@ inline void runFp8DownZy(const uint8_t* x8, const uint8_t* w8Perm32, half* out, 
       launchFp8ZeroYTile<2, 96, 5, 1536>(x8, w8Perm32, out, M, 768, 1536, alpha, liveM);
     }
   }
+  else if (zy8N128(M)) launchFp8ZeroYTile<1, 128, 6, 1536>(x8, w8Perm32, out, M, 768, 1536, alpha, liveM);
   else if (M <= 1408) launchFp8ZeroY1Wg<8, 1536>(x8, w8Perm32, out, M, 768, 1536, alpha);
   else if (use522Ct8(M)) launchFp8ZeroY2Wg<5, 1536>(x8, w8Perm32, out, M, 768, 1536, alpha);
   else if (((M + 191) / 192) * 8 <= smCount()) launchFp8ZeroYTile<3, 96,  6, 1536>(x8, w8Perm32, out, M, 768, 1536, alpha, liveM);
