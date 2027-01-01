@@ -97,12 +97,15 @@ inline bool atomRuleOn() {
   static const bool on = getenv("AF3_ATOM_TRULE") ? atoi(getenv("AF3_ATOM_TRULE")) != 0 : atomRuleSms() == 132;
   return on;
 }
+//  Re-priced on 132 SMs (01-01, Fable GH200 + Gemini H100 SXM) after 16-bit level 2 gained E8Dec16 attention and the fused
+//  orbit decoder on the 64-row chain: at two waves (L=417..523) the 64-row chain now wins on both cards (GH200 448/500: -5.9/-4.3 ms;
+//  H100 SXM 441/509: -6.1/-10.1 ms), while 80-atom tiles still win at one wave (208..261). So level 2 uses the 1-wave bound in both
+//  precisions (removing the precision branch); level 1 (--approx alone) keeps the 2-wave bound and unchanged bytes.
 inline bool atomsAsNRule(size_t A, size_t q1) {
   if (!atomsAsN(A)) return false;
   if (!atomRuleOn() || !atomChainShape(A, q1)) return true;
-  static const bool fp8 = fp8TriHopper();
-  const bool e8Forms = fp8 && lfmath::allowApprox2();        // (the level is a job's, not the process's: asked at every call)
-  return (A + 79) / 80 <= (e8Forms ? 1u : 2u) * (size_t)atomRuleSms();
+  const bool l2 = lfmath::allowApprox2();                    // (the level is a job's, not the process's: asked at every call)
+  return (A + 79) / 80 <= (l2 ? 1u : 2u) * (size_t)atomRuleSms();
 }
 // (#903: rows inside atomsAsN's intervals have never run the e4m3 atom Ffn - the 80-atom kernel has no such form. Where the
 //  rule above now sends them to the 64-row chain they keep the f16 Ffn: Claude's paired screen (17 ligand jobs, 12-24) found
