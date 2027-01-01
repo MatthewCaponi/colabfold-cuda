@@ -4857,6 +4857,41 @@ inline void launchF16Tile192x256WsPersist(const half* x, const half* wKMajorPerm
   p.out = out; p.M = M; p.N = N; p.K = K; p.mTiles = (M + BM - 1) / BM; p.liveM = (liveM > 0 && liveM < M) ? liveM : M; p.ld = N == 3072 ? dTrim16(2) : 0;
   const int total = p.mTiles * (N / BN);
   if (dgHaccOn(M)) {
+    static const bool qkv320 = !(getenv("AF3_QKV16_320") && !atoi(getenv("AF3_QKV16_320")));
+    if constexpr (ST == 4 && KFIX == 768) {
+      if (qkv320 && sms >= 132 && N == 3072) {
+        const int strips = sms / 12;
+        const int S = (M + strips - 1) / strips;
+        const int R = (S + 191) / 192;
+        const int k128 = std::min(R, (192 * R - S) / 64);
+        if (k128 > 0) {
+          const int k192 = R - k128;
+          const int stripH = k192 * 192 + k128 * 128;
+          QkvStrip16GenP ps{};
+          makeMap2D(&ps.tmX96, CU_TENSOR_MAP_DATA_TYPE_FLOAT16, x,             K, M, (size_t)K * 2, BK, 96);
+          makeMap2D(&ps.tmX64, CU_TENSOR_MAP_DATA_TYPE_FLOAT16, x,             K, M, (size_t)K * 2, BK, 64);
+          makeMap2D(&ps.tmW,   CU_TENSOR_MAP_DATA_TYPE_FLOAT16, wKMajorPerm32, K, N, (size_t)K * 2, BK, 128);
+          ps.out = out; ps.M = M; ps.N = N; ps.K = K | (dTrim16(2) << 16); ps.liveM = p.liveM;
+          ps.strips = strips; ps.stripH = stripH; ps.k192 = k192; ps.k128 = k128;
+          if (q8 && g8) {
+            QkvStrip16GenQg8P psq{};
+            psq.tmX96 = ps.tmX96; psq.tmX64 = ps.tmX64; psq.tmW = ps.tmW;
+            psq.out = ps.out; psq.M = ps.M; psq.N = ps.N; psq.K = ps.K; psq.liveM = ps.liveM;
+            psq.strips = strips; psq.stripH = stripH; psq.k192 = k192; psq.k128 = k128;
+            psq.q8 = q8; psq.g8 = g8;
+            static LF_TLS bool asQgG = false;
+            if (!asQgG) { CK(cudaFuncSetAttribute(f16TileStrip192_128WsPersistK<4, 768, true, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem)); asQgG = true; }
+            pdlLaunch(f16TileStrip192_128WsPersistK<4, 768, true, true>, dim3((unsigned)(strips * 12)), dim3(512), smem, psq);
+            if (didQg8) *didQg8 = true;
+            return;
+          }
+          static LF_TLS bool asG = false;
+          if (!asG) { CK(cudaFuncSetAttribute(f16TileStrip192_128WsPersistK<4, 768, false, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem)); asG = true; }
+          pdlLaunch(f16TileStrip192_128WsPersistK<4, 768, false, true>, dim3((unsigned)(strips * 12)), dim3(512), smem, ps);
+          return;
+        }
+      }
+    }
     if (q8 && g8 && N == 3072) {
       p.act = reinterpret_cast<half*>(q8);
       p.gate = reinterpret_cast<const half*>(g8);

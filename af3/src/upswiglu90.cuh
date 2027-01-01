@@ -4920,6 +4920,28 @@ inline void launch2Wg256F16(const half* x, const half* w, half* out, int T, int 
       if (w192x256 > 1 && 3 * w192x256 <= 2 * w256) {
         constexpr int smem3 = 4 * (192 * BK * 2 + 256 * BK * 2) + 128;
         static_assert(smem3 <= 232448, "upSwigluF16_192x256WsPersistK smem");
+        static const bool up320 = !(getenv("AF3_UP16_320") && !atoi(getenv("AF3_UP16_320")));
+        if constexpr (KFIX == 768) {
+          if (up320 && Hd == 1536) {
+            const int strips = sms / 12;
+            const int S = (T + strips - 1) / strips;
+            const int R = (S + 191) / 192;
+            const int k128 = std::min(R, (192 * R - S) / 64);
+            if (k128 > 0) {
+              UpStrip16GenP ps{};
+              makeMap2D128F16(&ps.tmX96, x, T, K, 96, BK);
+              makeMap2D128F16(&ps.tmX64, x, T, K, 64, BK);
+              makeMap2D128F16(&ps.tmW,   w, 2 * Hd, K, 128, BK);
+              ps.k128 = k128; ps.k192 = R - k128;
+              ps.out = out; ps.T = T; ps.Hd = Hd; ps.K = K | (dTrim16(4) << 16);
+              ps.strips = strips; ps.stripH = ps.k192 * 192 + ps.k128 * 128;
+              static LF_TLS bool asg = false;
+              if (!asg) { CK(cudaFuncSetAttribute(upSwigluF16_Strip192_128WsPersistK<4, 768, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem3)); asg = true; }
+              pdlLaunch(upSwigluF16_Strip192_128WsPersistK<4, 768, true>, dim3((unsigned)(strips * 12)), dim3(512), smem3, ps);
+              return;
+            }
+          }
+        }
         PParams p3 = p;
         makeMap2D128F16(&p3.tmX, x, T, K, 96, BK);
         makeMap2D128F16(&p3.tmW, w, 2 * Hd, K, 128, BK);
