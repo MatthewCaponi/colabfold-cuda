@@ -1809,6 +1809,26 @@ upSwigluE8Mix192K(const __grid_constant__ UpMixP p) {
 #endif
 }
 
+#if defined(__CUDA_ARCH_FEAT_SM90_ALL)
+// C111 #219b max-tree NaN-propagating overflow guard (ORBIT #127/8290091335), as in dgStoreAndCheck<6>.
+// Folds one live row of 24 half2 accumulators (stride 2) with __hmax2_nan(__habs2) -> single up_exp_carry2.
+// Both half lanes preserve any nonfinite (NaN/Inf), keeping sticky OR, output arithmetic, and FP32 retry intact.
+__device__ __forceinline__ uint32_t upGuard24(const uint32_t* a) {
+  auto leaf = [&](int j) {
+    return __hmax2_nan(__habs2(*reinterpret_cast<const __half2*>(a + j)),
+                       __habs2(*reinterpret_cast<const __half2*>(a + j + 2)));
+  };
+  auto eight = [&](int j) {
+    __half2 m = leaf(j);
+    m = __hmax2_nan(leaf(j + 4), m);
+    m = __hmax2_nan(leaf(j + 8), m);
+    return __hmax2_nan(leaf(j + 12), m);
+  };
+  const __half2 peak = __hmax2_nan(__hmax2_nan(eight(0), eight(16)), eight(32));
+  return up_exp_carry2(*reinterpret_cast<const uint32_t*>(&peak));
+}
+#endif
+
 // Weight-resident 192-column FP8 ZeroY SwiGLU for Hd 1536, K 768 (fable #1047-Up; the strip form is KITE's and BIO-RAT's, after
 // BIO-RAT's weight-resident QKVG kernels). Block c owns weight strip c % 16: its 192 weight rows x 768 = 144 KiB stay in shared
 // memory for the whole launch, where the tile forms fetch a tile's weights again with every tile (25..70 % fewer weight bytes).
@@ -1829,7 +1849,7 @@ upSwigluE8Mix192K(const __grid_constant__ UpMixP p) {
 //    (GH200, OB0 8-bit level 2, 5 samples x 200 steps; H100 SXM -0.77 / -0.70 %).
 //  - Every slot is used three times a round; the barrier phases follow from the round count.
 // Products, their order and the epilogue are those of upSwigluE8ZeroYPersistK<768, true>: same bytes.
-template <bool HACC8 = false>
+template <bool HACC8 = false, bool GUARD24 = true>
 __global__ void __launch_bounds__(512, 1)
 upSwigluE8WResK(const __grid_constant__ PParams p) {
 #if defined(__CUDA_ARCH_FEAT_SM90_ALL)
@@ -1970,13 +1990,18 @@ upSwigluE8WResK(const __grid_constant__ PParams p) {
       if (__builtin_expect((p.forceInf & 0x10u) != 0u && blockIdx.x == 0 && ub == sj && tid == 0, 0)) {
         accH[0] = 0x7c000000u;
       }
-      if (r0 < p.T) {
+      if constexpr (GUARD24) {
+        if (r0 < p.T) ovfBits |= upGuard24(accH + 0);
+        if (r1 < p.T) ovfBits |= upGuard24(accH + 1);
+      } else {
+        if (r0 < p.T) {
 #pragma unroll
-        for (int j = 0; j < 48; j += 2) ovfBits |= up_exp_carry2(accH[j]);
-      }
-      if (r1 < p.T) {
+          for (int j = 0; j < 48; j += 2) ovfBits |= up_exp_carry2(accH[j]);
+        }
+        if (r1 < p.T) {
 #pragma unroll
-        for (int j = 1; j < 48; j += 2) ovfBits |= up_exp_carry2(accH[j]);
+          for (int j = 1; j < 48; j += 2) ovfBits |= up_exp_carry2(accH[j]);
+        }
       }
       auto storeRowH = [&](int row, int o) {
         if (row >= p.T) return;
@@ -4531,15 +4556,23 @@ inline void launchCtE8(const uint8_t* x8, const uint8_t* w8, uint8_t* out8, int 
     const int per = sms / 16;
     makeMap2D128(&p.tmO, x8, T, K, 64, 128);
     if (hacc8) {
-      static LF_TLS bool attrWresH = false;
-      if (!attrWresH) { CK(cudaFuncSetAttribute(upSwigluE8WResK<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, smemW)); attrWresH = true; }
-      if (pdl8) pdlLaunch(upSwigluE8WResK<true>, dim3((unsigned)(per * 16)), dim3(512), smemW, p);
-      else upSwigluE8WResK<true><<<(unsigned)(per * 16), 512, smemW, STREAM>>>(p);
+      static const bool g24 = !(getenv("AF3_UP8_GUARD24") && !atoi(getenv("AF3_UP8_GUARD24")));
+      if (g24) {
+        static LF_TLS bool attrWresHG = false;
+        if (!attrWresHG) { CK(cudaFuncSetAttribute(upSwigluE8WResK<true, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, smemW)); attrWresHG = true; }
+        if (pdl8) pdlLaunch(upSwigluE8WResK<true, true>, dim3((unsigned)(per * 16)), dim3(512), smemW, p);
+        else upSwigluE8WResK<true, true><<<(unsigned)(per * 16), 512, smemW, STREAM>>>(p);
+      } else {
+        static LF_TLS bool attrWresH = false;
+        if (!attrWresH) { CK(cudaFuncSetAttribute(upSwigluE8WResK<true, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, smemW)); attrWresH = true; }
+        if (pdl8) pdlLaunch(upSwigluE8WResK<true, false>, dim3((unsigned)(per * 16)), dim3(512), smemW, p);
+        else upSwigluE8WResK<true, false><<<(unsigned)(per * 16), 512, smemW, STREAM>>>(p);
+      }
     } else {
       static LF_TLS bool attrWres = false;
-      if (!attrWres) { CK(cudaFuncSetAttribute(upSwigluE8WResK<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, smemW)); attrWres = true; }
-      if (pdl8) pdlLaunch(upSwigluE8WResK<false>, dim3((unsigned)(per * 16)), dim3(512), smemW, p);
-      else upSwigluE8WResK<false><<<(unsigned)(per * 16), 512, smemW, STREAM>>>(p);
+      if (!attrWres) { CK(cudaFuncSetAttribute(upSwigluE8WResK<false, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, smemW)); attrWres = true; }
+      if (pdl8) pdlLaunch(upSwigluE8WResK<false, false>, dim3((unsigned)(per * 16)), dim3(512), smemW, p);
+      else upSwigluE8WResK<false, false><<<(unsigned)(per * 16), 512, smemW, STREAM>>>(p);
     }
     return;
   }
