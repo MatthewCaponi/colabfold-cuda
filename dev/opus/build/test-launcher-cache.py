@@ -4,6 +4,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 import os
+import re
 import runpy
 import shlex
 import subprocess
@@ -26,6 +27,55 @@ class FlashLaunchers(unittest.TestCase):
                     self.assertRegex("_ZN4fl90" + name + suffix, launcher)
             self.assertNotRegex("_ZN4fl9014shortBias200_9" + suffix, launcher)
             self.assertNotRegex("_ZN4fl9012shortBias200_8" + suffix, launcher)
+
+
+class Fp8Launchers(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.q = runpy.run_path(str(HERE / "warp-quick.py"))
+        cls.files = cls.q["snapshot"](HERE.parents[2])
+
+    def test_zy8_policy(self):
+        dispatch = self.q["stage_dispatch"]
+        host, split = dispatch(self.files, "zy8")
+        key = "af3/src/denoisegemm90.cuh"
+        source = self.files[key]
+        code = re.sub(r"//[^\n]*", "", host)
+        for width in ("96", "128"):
+            name = "zy8N" + width
+            if width == "128" and b"zy8N128(int M)" not in source:
+                continue
+            self.assertIn("warp_stage_" + name + "(int M)", code)
+            self.assertEqual(code.count("warp_stage_" + name + "(M)"), 2)
+            self.assertNotRegex(code, r"\b" + name + r"\(")
+            # A selector edit changes the generated unit but can reuse the same split.
+            flag = b"AF3_ZY8_N" + width.encode()
+            edited = source.replace(flag, b"TEST_" + flag)
+            other, signature = dispatch({**self.files, key: edited}, "zy8")
+            self.assertNotEqual(host, other)
+            self.assertEqual(split, signature)
+        anchor = b"inline void runFp8OutZy("
+        for extra in (b"int extra;\n", b"inline int zy8N96(int M) {\n  return 0;\n}\n"):
+            with self.assertRaises(ValueError):
+                dispatch({**self.files, key: source.replace(anchor, extra + anchor)}, "zy8")
+
+    def test_up_wres_stubs(self):
+        host, _ = self.q["stage_dispatch"](self.files, "up8")
+        cold, active = self.q["split"](self.files)
+        lifted = self.q["upsplit"](self.files, cold, active)
+        src = self.q["get"](self.files, "upswiglu90")
+        signature = r"template <bool HACC8 = false[^\n]*>\n__global__[^\n]*\nupSwigluE8WResK\("
+        template = re.search(signature, src)
+        self.assertIsNotNone(template)
+        for unit in (host, lifted):
+            self.assertIn(template[0], unit)
+        calls = set(re.findall(r"upSwigluE8WResK<([^>]+)>", host))
+        driver = cold["af3/src/af3.cu"].decode()
+        stubs = re.findall(r"template __global__ void upsw90::upSwigluE8WResK<([^>]+)>", driver)
+        self.assertTrue(calls)
+        self.assertCountEqual(stubs, calls)
+        with self.assertRaises(ValueError):
+            self.q["up_wres"](src.replace("upSwigluE8WResK<true", "upSwigluE8WResK<unknown", 1))
 
 
 class LauncherCache(unittest.TestCase):

@@ -186,6 +186,13 @@ def check_single_body(code, k):
         raise ValueError("unbalanced braces in " + k)
 
 
+# The driver owns these specializations even when --up-launcher lifts their only caller.
+WRES_TEMPLATES = {
+    "template <bool HACC8 = false>": ("false", "true"),
+    "template <bool HACC8 = false, bool GUARD24 = true>": ("false, false", "true, false", "true, true"),
+}
+
+
 def span(s, k):
     p = (
         r"(?m)^"
@@ -196,11 +203,12 @@ def span(s, k):
     )
     (m,) = re.finditer(p, s)
     if k == "upSwigluE8WResK":
-        # C288 added an HACC8 template parameter to the formerly plain kernel.
+        # Plain before C288, HACC8 from C288, HACC8 + GUARD24 from C427.
         b = s.rindex("\n__global__", 0, m.end()) + 1
-        prefix = "template <bool HACC8 = false>\n"
-        if s.endswith(prefix, 0, b):
-            b -= len(prefix)
+        line = s[s.rfind("\n", 0, b - 1) + 1 : b - 1]
+        if line.lstrip().startswith("template"):
+            require(line in WRES_TEMPLATES, "Unexpected WRes template")
+            b -= len(line) + 1
     else:
         b = s.rindex("\n__global__" if k in PLAIN else "\ntemplate", 0, m.end()) + 1
     j = s.index("\n}", m.end()) + 2
@@ -808,12 +816,20 @@ void qbuild_map(CUtensorMap* m, const void* p, int r, int c, int br, int bc) {
 """
 
 
-def up_wres_decl(s):
-    # This kernel stays in the driver, outside the editable families.
+def up_wres(s):
+    """Return the host declaration and the matching driver-owned specializations."""
     if "upSwigluE8WResK(" not in s:
-        return ""
+        return "", ()
     start, body, _ = span(s, "upSwigluE8WResK")
-    return s[start:body].rstrip() + ";\n"
+    decl = s[start:body].rstrip() + ";\n"
+    # Reject mismatched declarations before either host generator emits invalid CUDA.
+    launch = block(s, "inline void launchCtE8(", "\n}")
+    args = re.findall(r"\bupSwigluE8WResK\s*<(?!<)([^>\n]*)>", launch)
+    used = {", ".join(part.strip() for part in arg.split(",")) for arg in args}
+    expected = WRES_TEMPLATES.get(decl.splitlines()[0], ())
+    # A launcher edit may drop a branch. Keep all supported stubs in the split.
+    require(bool(used) == bool(expected) and used.issubset(expected), "Unexpected WRes specializations")
+    return decl, expected
 
 
 def hacc8_host(files):
@@ -886,10 +902,9 @@ def upsplit(files, cold, active):
             shim += f"namespace fl90 {{ unsigned* qbuild_{name}() {{ return {name}(); }} }}\n"
             hacc = hacc.replace(f"{name}();", f"qbuild_{name}();")
             launch = launch.replace(call, f"fl90::qbuild_{name}()")
-    if "upSwigluE8WResK<true>" in launch:
-        # Lifting its only caller would lose these two driver-owned CUDA stubs.
-        for arg in ("false", "true"):
-            shim += f"template __global__ void upsw90::upSwigluE8WResK<{arg}>(const __grid_constant__ upsw90::PParams);\n"
+    wres, specs = up_wres(s)
+    for arg in specs:
+        shim += f"template __global__ void upsw90::upSwigluE8WResK<{arg}>(const __grid_constant__ upsw90::PParams);\n"
     cold[target] = drv.replace(HOOK, shim + HOOK).encode()
     wrappers = """
 #include <cuda.h>
@@ -916,7 +931,7 @@ extern void qbuild_map(CUtensorMap*,const void*,int,int,int,int);
     wrappers += hacc + short_decls
     wrappers += "\nnamespace upsw90 {\n"
     wrappers += block(s, "struct PParams {")
-    wrappers += up_wres_decl(s)
+    wrappers += wres
     wrappers += block(s, "#ifndef UPSW_OPT", "#endif")
     wrappers += block(s, "inline bool perm32On(", "\n}")
     wrappers += block(s, "inline bool use2Wg8(", "\n}")
@@ -4888,22 +4903,23 @@ using half = __half;
         start = s.index(anchor) + len(anchor)
         end = s.index("inline void runFp8OutZy(", start)
         policy = s[start:end]
-        require(
-            not policy.strip() or policy.count("inline int zy8N96(") == 1,
-            "Only zy8N96 is supported in the OUT prelude",
-        )
         if policy.strip():
-            extra = policy.replace(block(s, "inline int zy8N96(", "\n}").rstrip(), "")
-            require(
-                all(not line.strip() or line.lstrip().startswith("//") for line in extra.splitlines()),
-                "Unexpected code in prelude",
-            )
+            # C426 adds a second host selector. Keep the prelude closed to unrelated definitions.
+            require("\\\n" not in policy, "Line splice in OUT prelude")
+            extra = "\n" + re.sub(r"(?m)^[ \t]*//.*$", "", policy)
+            for sig in ("inline int zy8N96(int M)", "inline bool zy8N128(int M)"):
+                helper = host_helper(extra, sig)
+                require(extra.lstrip().startswith(helper), "Unexpected code in OUT prelude")
+                extra = extra.replace(helper, "", 1)
+                if not extra.strip():
+                    break
+            require(not extra.strip(), "Unexpected code in OUT prelude")
         src += policy
-        adjust(anchor + policy, anchor, "zy8N96 prelude")
+        adjust(anchor + policy, anchor, "zy8 prelude")
     else:
         definition = block(s, "struct PParams {")
         src = src.replace("namespace " + ns + " {\n", "namespace " + ns + " {\n" + definition)
-        src += up_wres_decl(s)
+        src += up_wres(s)[0]
         src += decl("makeMap2D128")
         src += block(s, "#ifndef UPSW_OPT", "#endif")
         src += block(s, "inline bool perm32On(", "\n}") + block(s, "inline bool use2Wg8(", "\n}")
@@ -4914,7 +4930,7 @@ using half = __half;
         adjust(body, body.split("{", 1)[0].rstrip() + ";\n", key)
     src += "}\n"
     # Launch helpers must not coalesce with prior weak instantiations with different bodies or static guards.
-    src = re.sub(r"\b(launchFp8ZeroY(?:2WgN64|2Wg|1Wg|Tile)|zy8N96|zyCl12On|zyNFastOn)\b", r"warp_stage_\1", src)
+    src = re.sub(r"\b(launchFp8ZeroY(?:2WgN64|2Wg|1Wg|Tile)|zy8N96|zy8N128|zyCl12On|zyNFastOn)\b", r"warp_stage_\1", src)
     sanitized = files.copy()
     sanitized["af3/src/" + n + ".cuh"] = normalized.encode()
     return src, fp(sanitized)
