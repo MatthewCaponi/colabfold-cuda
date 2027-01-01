@@ -461,6 +461,14 @@ inline int q16PackedMaxEnv() { static const int v = getenv("AF3_Q16_PACKED_MAX")
 // SXM 700W OB0 R10 ABBA at 1,400 (--approx=2 --no-fp8, 0/6 .cif diffs): -21.20 ms total (-22.85 ms trunk).
 // Preflight checks streamRows16_4x4K consumer eligibility (like biasT16Takes) so runtime overrides cannot
 // cause a producer/consumer mismatch. Default >=1281 (under --approx=2, blk32kOn gates >=1300).
+// (fable, length generality) The 16-bit 4x4 reader has its 8-row P8 pair items at a last key tile of 1..16 keys too (they were for
+// 64 / 32 only), so 4k + 2 query tiles take pair items at every tail width the P8 block serves and the short-tail detour to the 4x3
+// reader (short16To4x3) ends in dense passes. Not in a sparse pass: 8-row items would move the tile choice of the selection there;
+// level 2, where the detour was. AF3_P8_TAIL16=0 (or AF3_FL_P8=0): as before. GH200 16-bit dense R10 warm trunk, equal bytes:
+// 1,360 -2.9 pct (reader 590 -> 523 ms a 2-pass profile), 1,357 -2.5, 1,104 -1.4, 1,608 -1.9..-2.5 (26 tiles: two triples a
+// row group before). With it every P8 instance runs the four-warpgroup step (flash90_stream16.cuh USE_4P; it was LAST 64 only):
+// 1,376 -1.0 pct. Bench7 lengths keep their instances: 600 is the 4x2 reader, 1,000 / 1,200 have no P8, 1,400 is <64> (unchanged)
+inline bool p8Tail16();         // (defined with the sparse state below)
 inline bool q16PackedOn(int n) {
   static const char* raw = getenv("AF3_Q16_PACKED");
   static const int lo = raw ? atoi(raw) : 1281;
@@ -473,7 +481,7 @@ inline bool q16PackedOn(int n) {
   const int qt1 = (n + 63) / 64;
   // (claude #718: 4k + 2 query tiles with a last key tile of 1..16 run streamRows16_4x3K, which has no packed-Q reader: flash90.cuh
   // short16To4x3. Excluded here by length alone, whatever the threshold override says)
-  if ((qt1 % 4) == 2 && (n - 1) % 64 < 16) return false;
+  if ((qt1 % 4) == 2 && (n - 1) % 64 < 16 && !p8Tail16()) return false;      // (the 4x3 detour reads no packed Q; P8 items do)
   const bool rhP6 = !raw && (blk32kP6Win(n) || fl4x3B32On(n));
   return ok && lfmath::approxManaged() && !PV_HACC_OFF && !PV_HACC_HOLD &&
          ((lo > 0 && n >= lo && n >= 1089 && qt1 != 16) || rhP6) &&
@@ -599,6 +607,10 @@ inline int orbitJoin(int n) {
 }
 
 inline bool blk32kPadPass() { return SPARSE_PASS; }
+inline bool p8Tail16() {
+  static const bool v = !(getenv("AF3_P8_TAIL16") && !atoi(getenv("AF3_P8_TAIL16"))) && !(getenv("AF3_FL_P8") && !atoi(getenv("AF3_FL_P8")));
+  return v && lfmath::allowApprox2() && !SPARSE_PASS;
+}
 inline bool qPackedPadPass() { return !SPARSE_PASS; }
 inline LF_TLS unsigned SPARSE_CALLS = 0;
 inline LF_TLS unsigned SPARSE_LM64_CALLS = 0;

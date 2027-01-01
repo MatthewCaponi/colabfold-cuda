@@ -800,7 +800,8 @@ inline bool blk32kRhAuto(int n) {
 }
 // (claude #718, q704t / q705t / q707t) Off-grid 16-bit lengths with a short last key tile take the 4x3 form: 1..32 wide at 16 query
 // tiles (961-992, the SPLIT 4x4 body) and 1..16 wide at 4k + 2 (1,089-1,104 and 1,345-1,360: the 4x4 split ends in two triples a
-// head there, and the P8 pair items exist for LAST 64 / 32 only). GH200 16a2 R10 trunk, cuBLASLt 13.1.1, byte-identical: 968 -1.2%,
+// head there, and the P8 pair items existed for LAST 64 / 32 only; fable: they exist at 16 now, common.cuh p8Tail16, so in a dense
+// pass this case goes to them and the detour is left to sparse passes). GH200 16a2 R10 trunk, cuBLASLt 13.1.1, byte-identical: 968 -1.2%,
 // 976 -0.8%, 992 -1.1%, 1,104 -1.2%, 1,360 -1.1%. Not wider: the other tile counts are level at a last tile of 16 (1,168 +0.1%,
 // 1,232 +0.1%), and 33..48 loses (1,000 +0.9%, 1,008 +1.1%, 1,136 +0.4%, 1,200 +1.3%, 1,392 +0.9%). Level 2, mode 3 with
 // approximate exps only (measured there). One predicate for the dispatch and for both producers' layouts: 4x3 reads neither the
@@ -808,6 +809,7 @@ inline bool blk32kRhAuto(int n) {
 inline bool short16To4x3(int n) {
   static const bool on = !(getenv("AF3_FL_SHORT16_4X3") && !atoi(getenv("AF3_FL_SHORT16_4X3")));
   const int last = (n - 1) % BK + 1, qt1 = (n + BQ - 1) / BQ;
+  if ((qt1 % 4) == 2 && p8Tail16()) return false;      // (fable: the 4x4 form has its P8 pair items at a 16-key tail - common.cuh p8Tail16)
   if (!on || last > (qt1 == 16 ? 32 : 16) || n < 961 || n > 1408 || ((qt1 % 4) != 2 && qt1 != 16) || !lfmath::allowApprox2() || !approxExpAllowed()) return false;
   return pvHaccPlan(n, 4, 32, false, false).mode == 3;
 }
@@ -2631,14 +2633,19 @@ inline void streamRows16_4x4(const Params& p, int sms, bool useRh, int mode, boo
   }
 #if !defined(AF3_BS16) || AF3_BS16
   static const bool flP8 = !(getenv("AF3_FL_P8") && !atoi(getenv("AF3_FL_P8")));
-  if constexpr (LAST == 64 || LAST == 32) {
+  if constexpr (LAST == 64 || LAST == 32 || LAST == 16) {
     // (claude #825: any row count in the row-major form - its item map never reads the group count, rows past the end are zero-filled by the
     // TMA and never written (writeOutRow's live test) - where rows % 8 == 0 kept seven lengths in eight of 4q + 2 on the 4x4 + 4x3 mix.
     // The head-major form divides by rows / 8 in the kernel and keeps whole groups. AF3_FL_P8_ANY=0: as before)
     // (C367: p8Rg8 = (p.rows + 7) / 8 unlocks P8 for Blk32K/qHp/biasT on n%8 != 0 too; AF3_P8_BLK32K=0 rolls back to RH-only)
     static const bool p8AnyRows = !(getenv("AF3_FL_P8_ANY") && !atoi(getenv("AF3_FL_P8_ANY")));
     static const bool p8Blk32kEnv = !(getenv("AF3_P8_BLK32K") && !atoi(getenv("AF3_P8_BLK32K")));
-    if (flP8 && (qt1 % 4) == 2 && ((ps.rows % 8) == 0 || (p8AnyRows && (p8Blk32kEnv || (useRh && !ps.qHp && !ps.biasT)))) && mode == 3 && lfmath::allowApprox() && approxExpAllowed()) {
+    // (fable: LAST 16 in dense level-2 passes only, p8Tail16 - its unit holds no list forms, so a selection that reaches it stops here)
+    if constexpr (LAST == 16) if (p8Tail16() && ps.qBias != nullptr) {
+      fprintf(stderr, "flash90: P8 pair items at a 16-key tail have no list form (%d tokens, a selection in a dense pass)\n", ps.n);
+      lfExit(1);
+    }
+    if (flP8 && (LAST != 16 || p8Tail16()) && (qt1 % 4) == 2 && ((ps.rows % 8) == 0 || (p8AnyRows && (p8Blk32kEnv || (useRh && !ps.qHp && !ps.biasT)))) && mode == 3 && lfmath::allowApprox() && approxExpAllowed()) {
       constexpr size_t SMEM_P8 = 231424 + 6 * 8;
       const int p8Per = 2 * (qt1 / 4) + 1;
       ps.items = ps.heads * ((ps.rows + 7) / 8) * p8Per;
@@ -2646,7 +2653,7 @@ inline void streamRows16_4x4(const Params& p, int sms, bool useRh, int mode, boo
       auto launchP8 = [&](auto rhTag, auto btTag) {
         constexpr bool RHV = decltype(rhTag)::value, BTV = decltype(btTag)::value;   // (GCC 11 rejects decltype(rhTag)::value inside the nested if constexpr below)
         auto goP8 = [&](auto efTag, auto qpkTag) {
-          if constexpr (flFz(decltype(efTag)::value) >= 100) {
+          if constexpr (LAST != 16 && flFz(decltype(efTag)::value) >= 100) {
             if (ps.qBias != nullptr && flFrozen16(ps, true, true)) {
               auto kernel = streamRows16_4x4K<LAST, RHV, flFz(decltype(efTag)::value) + 2000, false, BTV, false, decltype(qpkTag)::value>;
               constexpr size_t SMEM_SP = SMEM_P8 + 64;

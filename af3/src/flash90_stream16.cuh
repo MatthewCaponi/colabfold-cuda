@@ -2193,7 +2193,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
   const uint64_t qd0_0 = USE_BS16_3 ? 0ull : desc64(q0Addr), qd0_1 = USE_BS16_3 ? 0ull : desc64(q0Addr + 32u);
   uint32_t u = 0;
   int q0, row0, h; bool isPair;
-  constexpr bool USE_4P = USE_BS16 && ((P8 && LAST == 64) || QUAD_Q6 || (!P8 && !SPLIT && ROW_HEADS && LAST == 48 && P6));
+  constexpr bool USE_4P = USE_BS16 && (P8 || QUAD_Q6 || (!P8 && !SPLIT && ROW_HEADS && LAST == 48 && P6));
 #if LF_FL_SP_DYN && LF_FL_SP_DYN_16
   for (int k = 0; ; ++k) {
     if constexpr (DYN_T) {
@@ -3294,7 +3294,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
         uint32_t biasReg[16], carry[16];
         int curS = (int)(u % NST); uint32_t curPh = (u / NST) & 1u;
         barWait(full + curS, curPh);
-        if constexpr (P8 && LAST == 64) {
+        if constexpr (P8) {
           loadBiasBS(bIdx, 0, curS, carry, W64, std::false_type{});
 #pragma unroll
           for (int i = 0; i < 16; ++i) biasReg[i] = carry[i];
@@ -3302,7 +3302,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
           loadBiasBS(bIdx, 0, curS, biasReg, W64, std::false_type{});
         }
         auto runStep4 = [&](int t, int tNxtArg, auto firstTag, auto curW, auto curLast, auto hasNext, auto nxtW, auto nxtLast) __attribute__((always_inline)) {
-          if constexpr (P8 && LAST == 64) {
+          if constexpr (P8) {
             issueQK_BS(0, curS, carry);
             wgWait0(); fenceR(carry);
             softmaxPV_BS(0, curS, carry, a0, peaks0, thresh0, bFold0, ovfPack, firstTag, curW);
