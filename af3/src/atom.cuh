@@ -33,6 +33,17 @@ inline Gather gatherOf(const std::string& name) {
 // NS copies, sample-major, and what the samples share (the conditioning, masks, the attention
 // biases, the adaptive LayerNorms' scales) is read at (row % one sample's rows).
 inline LF_TLS int NS = 1;
+#include "orbit_plan.cuh"
+struct OrbitAgg {
+  int mode = 0;
+  OrbitPlan plan{};
+  float* sums = nullptr;
+};
+inline int orbitAggMode() {
+  static const int mode = getenv("AF3_ORBIT_AGG") ? atoi(getenv("AF3_ORBIT_AGG")) : 0;
+  return mode == 1 || mode == 2 ? mode : 0;
+}
+
 // out[index] = mask ? source[indices[index]] : 0; over `ns` samples, sample k reading source rows
 // offset by k * srcRows
 __global__ void convertK(const int* idx, const float* mask, const float* src, float* out, int count, int C,
@@ -2873,10 +2884,10 @@ inline LF_TLS size_t ENC_ACT16_N = 0;
 // (gatedAddAdaLnVecK, y = null) can run inside the aggregation; returns true when it launched the fused form instead
 // #545a1 (fable 12-21): ENC_AGG_PROJ - set by the diffusion step: projectAtomFeaturesForAggr as PDL wgmma tiles; returns true
 // when it launched them in place of the cuBLAS GEMM
-inline LF_TLS bool (*ENC_AGG_PROJ)(const half* x, half* out, size_t rows, int K, int N, const std::string& w) = nullptr;
+inline LF_TLS bool (*ENC_AGG_PROJ)(const half* x, half* out, size_t rows, int K, int N, const std::string& w, const OrbitAgg& oa) = nullptr;
 inline LF_TLS bool (*ENC_AGG_LN)(dim3 grid, dim3 block, const half* projected, const int* idx, const float* gmask,
                                  const float* atomMask, float* out, int tokens, int dense, int Cp, size_t q1,
-                                 const float* snProj, __nv_bfloat16* out16) = nullptr;
+                                 const float* snProj, __nv_bfloat16* out16, const OrbitAgg& oa) = nullptr;
 template <bool ACT_F16 = false>
 __global__ void aggregateGatherHK8(const half* __restrict__ projected, const int* __restrict__ idx,
                   const float* __restrict__ gmask, const float* __restrict__ atomMask,
@@ -2918,6 +2929,69 @@ __global__ void aggregateGatherHK8(const half* __restrict__ projected, const int
     const float2 f3 = __half22float2(*reinterpret_cast<const __half2*>(&u.w));
     sum0.x += fmaxf(f0.x, 0.f); sum0.y += fmaxf(f0.y, 0.f); sum0.z += fmaxf(f1.x, 0.f); sum0.w += fmaxf(f1.y, 0.f);
     sum1.x += fmaxf(f2.x, 0.f); sum1.y += fmaxf(f2.y, 0.f); sum1.z += fmaxf(f3.x, 0.f); sum1.w += fmaxf(f3.y, 0.f);
+  }
+  float4 r0 = count > 0.f ? make_float4(sum0.x / count, sum0.y / count, sum0.z / count, sum0.w / count) : make_float4(0.f, 0.f, 0.f, 0.f);
+  float4 r1 = count > 0.f ? make_float4(sum1.x / count, sum1.y / count, sum1.z / count, sum1.w / count) : make_float4(0.f, 0.f, 0.f, 0.f);
+  if (snProj) {
+    r0.x += a0.x; r0.y += a0.y; r0.z += a0.z; r0.w += a0.w;
+    r1.x += a1.x; r1.y += a1.y; r1.z += a1.z; r1.w += a1.w;
+  }
+  float4* dst = reinterpret_cast<float4*>(out) + (size_t)token * (cp8 << 1) + (c8 << 1);
+  dst[0] = r0; dst[1] = r1;
+  if (out16) {
+    uint4 u;
+    if constexpr (ACT_F16) {
+      const __half2 h0 = __floats2half2_rn(r0.x * 0.015625f, r0.y * 0.015625f);
+      const __half2 h1 = __floats2half2_rn(r0.z * 0.015625f, r0.w * 0.015625f);
+      const __half2 h2 = __floats2half2_rn(r1.x * 0.015625f, r1.y * 0.015625f);
+      const __half2 h3 = __floats2half2_rn(r1.z * 0.015625f, r1.w * 0.015625f);
+      u.x = *reinterpret_cast<const uint32_t*>(&h0); u.y = *reinterpret_cast<const uint32_t*>(&h1);
+      u.z = *reinterpret_cast<const uint32_t*>(&h2); u.w = *reinterpret_cast<const uint32_t*>(&h3);
+    } else {
+      const __nv_bfloat162 b0 = __floats2bfloat162_rn(r0.x, r0.y), b1 = __floats2bfloat162_rn(r0.z, r0.w);
+      const __nv_bfloat162 b2 = __floats2bfloat162_rn(r1.x, r1.y), b3 = __floats2bfloat162_rn(r1.z, r1.w);
+      u.x = *reinterpret_cast<const uint32_t*>(&b0); u.y = *reinterpret_cast<const uint32_t*>(&b1);
+      u.z = *reinterpret_cast<const uint32_t*>(&b2); u.w = *reinterpret_cast<const uint32_t*>(&b3);
+    }
+    reinterpret_cast<uint4*>(out16)[(size_t)token * cp8 + c8] = u;
+  }
+}
+
+template <bool FIXED, bool ACT_F16 = false>
+__global__ void orbitGatherK(const half* __restrict__ projected,
+                  const float* __restrict__ sums, const int4* __restrict__ spans,
+                  float* __restrict__ out, int tokens, const float* __restrict__ snProj,
+                  __nv_bfloat16* __restrict__ out16) {
+  const unsigned tok = blockIdx.x, token = blockIdx.y * (unsigned)tokens + tok;
+  constexpr unsigned cp8 = 96;
+  const unsigned c8 = threadIdx.x;
+  const int4 spn = __ldg(spans + token);
+  const float count = (float)spn.w;
+  float4 a0 = make_float4(0.f, 0.f, 0.f, 0.f), a1 = a0;
+  if (snProj) {
+    const float4* sp = reinterpret_cast<const float4*>(snProj) + (size_t)tok * (cp8 << 1) + (c8 << 1);
+    a0 = __ldg(sp); a1 = __ldg(sp + 1);
+  }
+  PDL_WAIT();
+  PDL_TRIGGER();
+  float4 sum0, sum1;
+  if (FIXED && spn.z) {
+    // The two blocks wrote disjoint pieces. Reproduce the original slot order.
+    sum0 = sum1 = make_float4(0.f, 0.f, 0.f, 0.f);
+    const uint4* proj8 = reinterpret_cast<const uint4*>(projected) + (size_t)spn.x * cp8 + c8;
+    for (int a = 0; a < spn.y; ++a) {
+      const uint4 u = __ldg(proj8 + (size_t)a * cp8);
+      const float2 f0 = __half22float2(*reinterpret_cast<const __half2*>(&u.x));
+      const float2 f1 = __half22float2(*reinterpret_cast<const __half2*>(&u.y));
+      const float2 f2 = __half22float2(*reinterpret_cast<const __half2*>(&u.z));
+      const float2 f3 = __half22float2(*reinterpret_cast<const __half2*>(&u.w));
+      sum0.x += fmaxf(f0.x, 0.f); sum0.y += fmaxf(f0.y, 0.f); sum0.z += fmaxf(f1.x, 0.f); sum0.w += fmaxf(f1.y, 0.f);
+      sum1.x += fmaxf(f2.x, 0.f); sum1.y += fmaxf(f2.y, 0.f); sum1.z += fmaxf(f3.x, 0.f); sum1.w += fmaxf(f3.y, 0.f);
+    }
+  } else {
+    const float4* pair = reinterpret_cast<const float4*>(sums) + (size_t)token * 192 + c8 * 2;
+    sum0 = __ldg(pair);
+    sum1 = __ldg(pair + 1);
   }
   float4 r0 = count > 0.f ? make_float4(sum0.x / count, sum0.y / count, sum0.z / count, sum0.w / count) : make_float4(0.f, 0.f, 0.f, 0.f);
   float4 r1 = count > 0.f ? make_float4(sum1.x / count, sum1.y / count, sum1.z / count, sum1.w / count) : make_float4(0.f, 0.f, 0.f, 0.f);
@@ -3517,18 +3591,39 @@ inline void encoderStep(const std::string& E, EncoderOut& o, const float* atomPo
   if (useAggr16) {
     half* projected = scratch<half>("enc.aggr16", qRows * o.perToken);
     if (!didAct16) halveRowsK<<<blocks(qRows * C / 4), 256, 0, STREAM>>>(act, act16, qRows * C / 4);
-    if (!(ENC_AGG_PROJ && ENC_AGG_PROJ(act16, projected, qRows, C, o.perToken, E + ".projectAtomFeaturesForAggr")))
-      linear<half, half>(act16, projected, qRows, C, o.perToken, E + ".projectAtomFeaturesForAggr");
     const size_t rows = (size_t)sh.tokens * NS;
     o.tokenAct = scratch<float>(E + ".tokenAct", rows * o.perToken);
     static const bool stepFuse = !(getenv("AF3_STEP_FUSE") && !atoi(getenv("AF3_STEP_FUSE")));
     static const bool diffBndOn = !(getenv("AF3_DIFF_BND") && !atoi(getenv("AF3_DIFF_BND")));
+    OrbitAgg oa;
+    if (orbitAggMode() && ENC_AGG_PROJ && !ATOM_TOMA_OVR && NS == 5 && stepFuse && diffBndOn &&
+        C == 128 && o.perToken == 768 && sh.dense > 0 && sh.dense <= 32 && q1 <= (size_t)1 << 24) {
+      oa.plan = orbitPrepare(orbitAggMode(), sh.tokens, sh.dense, (int)q1, NS);
+      if (oa.plan.ntiles > 0) {
+        oa.mode = orbitAggMode();
+        oa.sums = scratch<float>("enc.orbit.sums", rows * o.perToken);
+      }
+    }
+    if (!(ENC_AGG_PROJ && ENC_AGG_PROJ(act16, projected, qRows, C, o.perToken, E + ".projectAtomFeaturesForAggr", oa))) {
+      oa = OrbitAgg{};
+      linear<half, half>(act16, projected, qRows, C, o.perToken, E + ".projectAtomFeaturesForAggr");
+    }
+    if (!oa.mode && ENC_AGG_PROJ && orbitAggMode() && NS == 5 && getenv("AF3_ORBIT_AGG_STRICT")) {
+      fprintf(stderr, "ORBIT gather ineligible n=%d q=%zu mode=%d\n", sh.tokens, q1, orbitAggMode());
+      lfExit(1);
+    }
     if (stepFuse && (o.perToken & 7) == 0 && sh.dense <= 32 && (o.perToken >> 3) >= 32 && (o.perToken >> 3) <= 1024) {
       const dim3 gridAg((unsigned)sh.tokens, (unsigned)NS);
       __nv_bfloat16* out16 = nullptr;
       if (ENC_ACT16_ARM) { out16 = scratch<__nv_bfloat16>("dt.act16", rows * o.perToken); ENC_ACT16 = out16; ENC_ACT16_N = rows * o.perToken; ENC_ACT16_IS_F16 = ENC_ACT16_F16_ARM; }
       if (diffBndOn && ENC_AGG_LN && ENC_AGG_LN(gridAg, dim3((unsigned)(o.perToken >> 3)), projected, q2t.idx, q2t.mask,
-            refMaskDev, o.tokenAct, sh.tokens, sh.dense, o.perToken, q1, snProj, out16)) {
+            refMaskDev, o.tokenAct, sh.tokens, sh.dense, o.perToken, q1, snProj, out16, oa)) {
+      } else if (oa.mode) {
+        const bool f16 = out16 && ENC_ACT16_F16_ARM;
+        auto ka = oa.mode == 2 ? (f16 ? orbitGatherK<true, true> : orbitGatherK<true, false>)
+                               : (f16 ? orbitGatherK<false, true> : orbitGatherK<false, false>);
+        pdlLaunch(ka, gridAg, dim3(96), 0, projected, static_cast<const float*>(oa.sums),
+                  oa.plan.spans, o.tokenAct, sh.tokens, snProj, out16);
       } else if (diffBndOn) {
         auto ka = (out16 && ENC_ACT16_F16_ARM) ? aggregateGatherHK8<true> : aggregateGatherHK8<false>;
         pdlLaunch(ka, gridAg, dim3((unsigned)(o.perToken >> 3)), 0, projected, q2t.idx, q2t.mask,
