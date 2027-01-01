@@ -8071,7 +8071,7 @@ mixXaWResK(const __grid_constant__ MixXaP p) {
 }
 
 // mode: -1 auto (the rule below), 1 the same rule asked for by name, 2 wherever the kernel is valid.
-// Rule: at least 16 row tiles of 192 (the range of the weight-resident forms).
+// Rule: at least 7 row tiles of 192 (AF3_QKV_XA_MINT; covers QT=5..9+ weight-resident mixed QKVG+VT+G8).
 inline bool launchMixXaWRes(const uint8_t* x8, int xRows, const uint8_t* w8, int n8,
                             const float* alpha8, int blkN, int M, int K,
                             const uint8_t* wv8, uint8_t* vt, int ntok, int samples, int heads, float alphaVt,

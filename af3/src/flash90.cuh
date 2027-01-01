@@ -4998,7 +4998,7 @@ void runR(const half* qkvg, const half* bias, int stride, OT* out, int n, int he
         static const bool s16_4x2Env = !(getenv("AF3_FL_S16_4X2") && !atoi(getenv("AF3_FL_S16_4X2")));
         if (sms >= 114 && p.noGate && !GATE_OUT.k8 && heads == 4 &&
             (n >= (s600_4x2 ? std::min(577, s16StreamLo()) : 641) || (s600_4x2 && streamLow(n))) && (n <= flFastMax(false) || (long4x2On && s16_4x2Env))) {
-          const int last = heads == 4 && D == 32 ? flTail16(n) : (n - 1) % BK + 1;
+          const int last = (n - 1) % BK + 1;
           static const bool lbOn = (getenv("AF3_FL_LB") && atoi(getenv("AF3_FL_LB")));
           if (lbOn && n >= 769 && n <= 832 && (sms % 52 != 0 || rg4 % (sms / 52) == 0)) {
             // Astra 966e2dd1: 4D 4-row K/V TMA box for WRAP13 unrolled 12+1 ring
@@ -5176,6 +5176,8 @@ void runR(const half* qkvg, const half* bias, int stride, OT* out, int n, int he
               lfExit(1);
             }
             if (use4x4_16) {
+              // (AF3_TAIL48: only the 4x4 bodies mask a promoted tail's whole slack, padFirst; 4x3 / 4x2 / streamRows16 keep the real one. Gap found by ORBIT)
+              const int last = heads == 4 && D == 32 ? flTail16(n) : (n - 1) % BK + 1;
               PV_HACC_USED = true;
               const int nTri = (4 - (qt1 % 4)) % 4;
               p.items = ((qt1 - 3 * nTri) / 4 + nTri) * rg4 * heads;
