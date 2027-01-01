@@ -87,6 +87,8 @@ inline int spTailEnv() { static const int v = getenv("AF3_FL_SP_TAIL") ? atoi(ge
 inline LF_TLS int SP_POLY_CHAINS = 0;       // asym ids that hold polymer tokens: protein, DNA or RNA (af3.cu, once a fold)
 inline LF_TLS bool SP_CX = false;           // this fold takes the milder masks (af3.cu, once a fold)
 inline LF_TLS bool SP_CXP = false;          // ... and the dense first passes and the inter-chain floor: two or more polymer chains
+inline LF_TLS bool SP_CX16 = false;         // the 16-bit counterpart, two or more polymer chains: no late ramp (below), nothing else. The ramp thins the masks of the later blocks
+                                            // and passes from 769 tokens; without it: 19 complexes x 12 seeds +.0052 [-.0009, +.0120] DockQ against dense, with it -.0046 (8iqa -.080, 12 of 12)
 inline int spCxEnv() { static const int v = getenv("AF3_FL_SP_CX") ? atoi(getenv("AF3_FL_SP_CX")) : 1; return v; }
 inline int spCxLoEnv() { static const int v = getenv("AF3_FL_SP_CX_LO") ? std::min(999, std::max(0, atoi(getenv("AF3_FL_SP_CX_LO")))) : 2; return v; }
 inline int spInterFloorEnv() { static const int v = getenv("AF3_FL_SP_INTER_F") ? std::min(100, std::max(0, atoi(getenv("AF3_FL_SP_INTER_F")))) : 90; return v; }
@@ -324,7 +326,7 @@ inline void spShortTiles(const int* asym, int n, bool is8 = false) {
 //   AF3_FL_SP_LATE16=2 : 1D dual (floor,thr) block ramp (b<S0: F0/T0; b>=S0: F0->F1 [def 70->50], T0->T1 [def 90->200] over [S0,S1), K>=3)
 //   AF3_FL_SP_LATE16=3 : Reverse-2D (b,r) schedule (default SEL=0x0B for n>=769: early rem>=2 protects docking [65/95 -> 65/180];
 //                        late rem==1 [fresh NR=2 masks] ramps [65/110 -> 35/320] over [8,40), K>=3)
-inline int spLate16Env()     { static const int v = getenv("AF3_FL_SP_LATE16")      ? atoi(getenv("AF3_FL_SP_LATE16"))      : 3;   return v; }
+inline int spLate16Env()     { static const int v = getenv("AF3_FL_SP_LATE16")      ? atoi(getenv("AF3_FL_SP_LATE16"))      : -1;  return v >= 0 ? v : SP_CX16 ? 0 : 3; }
 inline int spLate16S0Env()   { static const int v = getenv("AF3_FL_SP_LATE16_S0")   ? atoi(getenv("AF3_FL_SP_LATE16_S0"))   : -1;  return v; }
 inline int spLate16S1Env()   { static const int v = getenv("AF3_FL_SP_LATE16_S1")   ? atoi(getenv("AF3_FL_SP_LATE16_S1"))   : -1;  return v; }
 inline int spLate16CapEnv()  { static const int v = getenv("AF3_FL_SP_LATE16_CAP")  ? atoi(getenv("AF3_FL_SP_LATE16_CAP"))  : 48;  return v; }

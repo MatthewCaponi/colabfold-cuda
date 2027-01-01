@@ -1055,14 +1055,15 @@ static int foldMain(int argc, char** argv) {
     // (--spatt is the one permission. --toma alone stays dense as before; --spatt --toma allows both on eligible shapes - what an
     //  explicit AF3_FL_SP_MODE or AF3_TOMA_WITH_SPARSE=1 did under --toma. AF3_FL_SP_MODE=0 still forces dense.)
     const bool spAllowedByMode = lfmath::allowSpatt();
-    fl90::SP_POLY_CHAINS = 0; fl90::SP_CX = fl90::SP_CXP = false;     // (a fold that is not eligible must not inherit the last one's rule)
+    fl90::SP_POLY_CHAINS = 0; fl90::SP_CX = fl90::SP_CXP = fl90::SP_CX16 = false;     // (a fold that is not eligible must not inherit the last one's rule)
     if ((fl90::spModeEnv() == 1 || fl90::spModeEnv() == 2 || fl90::spModeEnv() == 9) && hopperKernels() && lfmath::allowApprox2() && spAllowedByMode) {
       (void)fl90::spBufDev();   // pre-capture deterministic scratch
       fl90::spFoldReset();
-      if (fl90::spCxEnv() > 0 && fp8TriHopper() && M.has("batch.asymId")) {     // (before the tile tables: they read it)
+      if (fl90::spCxEnv() > 0 && M.has("batch.asymId")) {     // (before the tile tables: they read it)
         const int* as = M.i("batch.asymId"); const int* lig = M.has("batch.isLigand") ? M.i("batch.isLigand") : nullptr; std::set<int> c; bool anyLig = false;
         for (int i = 0; i < t.n; ++i) if (lig && lig[i] != 0) anyLig = true; else c.insert(as[i]);
-        fl90::SP_POLY_CHAINS = (int)c.size(); fl90::SP_CXP = c.size() > 1; fl90::SP_CX = fl90::SP_CXP || (fl90::spCxEnv() > 1 && c.size() == 1 && anyLig);
+        fl90::SP_POLY_CHAINS = (int)c.size(); fl90::SP_CX16 = !fp8TriHopper() && c.size() > 1;
+        if (fp8TriHopper()) fl90::SP_CXP = c.size() > 1, fl90::SP_CX = fl90::SP_CXP || (fl90::spCxEnv() > 1 && c.size() == 1 && anyLig);
       }
       fl90::spShortTiles(M.has("batch.asymId") ? M.i("batch.asymId") : nullptr, t.n, fp8TriHopper());
       // (the covered rule needs an alignment behind it: a chain with fewer than AF3_FL_SP_COVER_ROWS own rows keeps the stock masks)
