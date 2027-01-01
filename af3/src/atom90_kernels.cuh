@@ -120,6 +120,18 @@ Kern<QkvStParams> atomQkvSt90Ln2Sel(int src, bool cond16, bool act16Out, bool sk
     default: return {};
   }
 }
+Kern<LnParams> orbitDecoderSel(int stride, bool two, bool e8) {
+  using P = LnParams;
+  switch (stride * 4 + (two ? 2 : 0) + (e8 ? 1 : 0)) {
+    A90_CASE(384, SM0_1, false, 12, atomFfn90LnK<false,true,true,true,true,true,true,false,3>)
+    A90_CASE(384, SM0_1, false, 16, atomFfn90LnK<false,true,true,true,true,true,true,false,4>)
+    A90_CASE(Ln2Lay::THREADS, Ln2Lay::SMEM, true, 14, atomFfn90Ln2K<true,true,true,false,false,3>)
+    A90_CASE(Ln2Lay::THREADS, Ln2Lay::SMEM, true, 15, atomFfn90Ln2K<true,true,true,false,true,3>)
+    A90_CASE(Ln2Lay::THREADS, Ln2Lay::SMEM, true, 18, atomFfn90Ln2K<true,true,true,false,false,4>)
+    A90_CASE(Ln2Lay::THREADS, Ln2Lay::SMEM, true, 19, atomFfn90Ln2K<true,true,true,false,true,4>)
+    default: return {};
+  }
+}
 Kern<LnParams> atomFfn90LnSel(bool up, bool hasTr2, bool fast64, bool s5, bool g306b, bool cond16, bool act16In, bool act16Out) {
   using P = LnParams;
   switch (bits(up, hasTr2, fast64, s5, g306b, cond16, act16In, act16Out)) {

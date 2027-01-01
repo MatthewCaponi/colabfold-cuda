@@ -50,6 +50,8 @@ struct LnParams {
   int lnI;                          // FULL T kernels: the LayerNorm rows' reductions interleaved (AF3_ATOM_LNI=0: a row at a time)
   // atomFfn90Ln2K<E8> (level 2): tm_u = the up tiles e4m3 [128 k][128 n][nChunks], tm_dn = the down tiles e4m3 [64 k][128 n][nChunks]
   const float* e8sc;                // [2] on the device: 1 / up scale, 1 / (e8h * down scale)
+  float* orbitUpd;
+  const float *orbitMask, *orbitScale, *orbitOffset, *orbitWp;
   float e8h;                        // the scale the hidden tile is rounded at (the normed rows: as they are)
 };
 
@@ -88,6 +90,7 @@ Kern<QkvLnParams> atomQkv90LnTSel(bool preNormed, int na, bool qkvPre = false, b
 Kern<QkvLnParams> atomQkv90Ln2Sel(bool preNormed, bool cond16, bool act16In, bool e8 = false, bool out8 = false);
 Kern<QkvStParams> atomQkvSt90LnSel(int src, bool cond16 = false, bool act16Out = false, bool skip16 = false, bool e8 = false);
 Kern<QkvStParams> atomQkvSt90Ln2Sel(int src, bool cond16 = false, bool act16Out = false, bool skip16 = false, bool e8 = false, bool out8 = false);
+Kern<LnParams> orbitDecoderSel(int stride, bool two, bool e8);
 Kern<LnParams> atomFfn90LnSel(bool up, bool hasTr2, bool fast64 = false, bool s5 = false, bool g306b = false, bool cond16 = false, bool act16In = false, bool act16Out = false);
 Kern<LnParams> atomFfn90LnTSel(bool hasTr2, int na, bool sact = false, bool full = false, bool regAct = false, bool s5 = false);
 Kern<LnParams> atomFfn90Ln2Sel(bool g306b, bool cond16, bool act16In, bool act16Out, bool e8 = false);
