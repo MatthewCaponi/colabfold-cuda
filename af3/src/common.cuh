@@ -425,9 +425,26 @@ inline bool blk32kPadPass();   // (= SPARSE_PASS, defined with the sparse state 
 // 1,369-1,371; the pad is therefore tied to the passes that run sparse attention (SPARSE_PASS: false for AF3_FL_SP_MODE=0,
 // --toma, a trunk redo and the dense confidence head - ChatGPT), where writer and reader are launched under the same flag.
 // Value 2 also lifts the n mod 8 rule of the 16-bit packed Q, q16PackedOn: same bytes as value 1 on the measured cases.
-// Value 3 (default, #1935) adds a narrow dense exception intersecting short16To4x3 (qt1 % 4 == 2, 1..16 tail) with the 1,300
+// HISTORICAL from here to the end of this comment (the rule before the one-rule form below; it is still what
+// AF3_BLK32K_PAD_ONE=0 runs). Value 3 (#1935) added a narrow dense exception intersecting short16To4x3 (qt1 % 4 == 2, 1..16 tail) with the 1,300
 // Blk32K floor (the 12 unaligned lengths in 1,345..1,359), keeping 1,369..1,371 untouched and excluding overrides that can
 // leave the whole-tensor 4x3 path or trigger 360-row auto-slicing. Set AF3_BLK32K_PAD=2 to roll back dense only.)
+// (fable, length generality: one rule) Value 3 (default) means every pass. The pad is a storage layout (boxes counted over n
+// rounded up to 4), so a length off a multiple of 4 takes the routes of its 4-aligned neighbours in dense passes too, with the
+// bytes of the unpadded layout. It replaces the two dense WINDOWS that were here (4k + 2 query tiles with a 1..16 tail inside
+// 1,300..1,408, and the 48-key form at 18..20 tiles): the reason for them (v2 above: a 17..32 tail lost the P8 + row-heads form
+// with Blk32K) ended when every P8 instance got the four-warpgroup step (p8Tail16). Their GUARD stays as it was: the overrides
+// that leave the whole-tensor reader path or slice it, a held / switched-off P x V accumulator and the confidence module's last
+// block read the unpadded layout (measured: bytes change at 1,357 / 1,371 under AF3_FL_4X3=0, AF3_FL_S16_RH=0,
+// AF3_FL_SHORT16_4X3=0 without it). Above 1,408 the pad also moves the pair producers to their Both form and bytes change, so
+// dense passes stop at AF3_BLK32K_PAD_DENSE_MAX (1,408) until that step has its own accuracy gate. Value 2: sparse passes only.
+// AF3_BLK32K_PAD_ONE=0: the previous rule with its two windows (off switch: same bytes, other routes). The previous rule also
+// stays under AF3_TAIL48=0 and AF3_BLK32K != 1 (diagnostic switches: their lengths were not re-measured with the pad).
+inline int blk32kPadDenseMax() { static const int v = getenv("AF3_BLK32K_PAD_DENSE_MAX") ? atoi(getenv("AF3_BLK32K_PAD_DENSE_MAX")) : 1408; return v; }
+inline bool blk32kPadOneRule() {   // (only with the default tail and floor: under AF3_TAIL48=0 or AF3_BLK32K != 1 the previous rule)
+  static const bool v = !(getenv("AF3_BLK32K_PAD_ONE") && !atoi(getenv("AF3_BLK32K_PAD_ONE")));
+  return v && tail48On() && blk32kEnv() == 1;
+}
 inline bool blk32kPadOn(int n) {
   if (blk32kPadEnv() <= 0 || (n & 3) == 0 || n < 256 || !lfmath::allowApprox2()) return false;
   static const bool denseShort16Ok =
@@ -438,14 +455,20 @@ inline bool blk32kPadOn(int n) {
       !getenv("AF3_FL_S16_EF") &&
       !getenv("AF3_FL_PV_HACC") &&
       !(getenv("AF3_FL_192S") && !atoi(getenv("AF3_FL_192S")));
-  const bool denseShort16 = (blk32kPadEnv() >= 3) && denseShort16Ok && n >= 1300 && n <= 1408 &&
-                            (((n - 1) % 64) + 1) <= 16 && (((n + 63) / 64) % 4) == 2 &&
-                            !PV_HACC_OFF && !PV_HACC_HOLD && !CONF_LAST_BLOCK;
-  // (the 48-key form reads partial row groups as well: same pad)
-  const int qP = (n + 63) / 64, lP = flTail16(n);
-  const bool dense48 = blk32kPadEnv() >= 3 && denseShort16Ok && tail48On() && qP >= 18 && qP <= 20 && lP > 32 && lP <= 48 &&
-                       !PV_HACC_OFF && !PV_HACC_HOLD && !CONF_LAST_BLOCK;
-  if (!blk32kPadPass() && !denseShort16 && !dense48) return false;
+  if (blk32kPadOneRule()) {
+    const bool denseAll = blk32kPadEnv() >= 3 && denseShort16Ok && n <= blk32kPadDenseMax() &&
+                          !PV_HACC_OFF && !PV_HACC_HOLD && !CONF_LAST_BLOCK;
+    if (!blk32kPadPass() && !denseAll) return false;
+  } else {
+    const bool denseShort16 = (blk32kPadEnv() >= 3) && denseShort16Ok && n >= 1300 && n <= 1408 &&
+                              (((n - 1) % 64) + 1) <= 16 && (((n + 63) / 64) % 4) == 2 &&
+                              !PV_HACC_OFF && !PV_HACC_HOLD && !CONF_LAST_BLOCK;
+    // (the 48-key form reads partial row groups as well: same pad)
+    const int qP = (n + 63) / 64, lP = flTail16(n);
+    const bool dense48 = blk32kPadEnv() >= 3 && denseShort16Ok && tail48On() && qP >= 18 && qP <= 20 && lP > 32 && lP <= 48 &&
+                         !PV_HACC_OFF && !PV_HACC_HOLD && !CONF_LAST_BLOCK;
+    if (!blk32kPadPass() && !denseShort16 && !dense48) return false;
+  }
   const size_t T = (size_t)(n + 63) / 64;
   return (size_t)256 * n * n + (size_t)32768 * blk32kRows(n) * T <= (size_t)1024 * n * n;
 }
