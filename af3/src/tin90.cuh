@@ -1349,7 +1349,7 @@ inline LF_TLS LnhFuse LNH;
 // update (row attention on), at the next scheduleSingleTrack and at the trunk's end. AF3_ST_LATE: 5 (default) | 6 (after the
 // incoming tin90K, before its contraction) | 1..4 (before the k-th pair update: incoming triangle, row attention, column
 // attention, transition) | 0 (fork at once, as before); held only for token counts in [AF3_ST_LATE_MINN, AF3_ST_LATE_MAXN],
-// default [545, any])
+// default [545, any]; 8-bit [449, any], AF3_ST_LATE_MINN8)
 inline LF_TLS std::function<void()> ST_LATE_FN;
 inline LF_TLS int ST_LATE_K = 0;      // (the arm of the fork now held)
 inline int stLateEnv() { static const int v = getenv("AF3_ST_LATE") ? atoi(getenv("AF3_ST_LATE")) : 5; return v; }
@@ -1358,10 +1358,17 @@ inline int stLateFor(int n, bool fp8, bool lag) {
   static const bool hasMax = getenv("AF3_ST_LATE_MAXN") != nullptr;
   static const bool hasEnv = getenv("AF3_ST_LATE") != nullptr;
   static const int minN = hasMin ? atoi(getenv("AF3_ST_LATE_MINN")) : 545;
+  // (fable 01-01, length generality: the 8-bit floor is 449, where the arm-6 window below ends, so 8-bit holds the fork late
+  // from 385 tokens up without a hole; 449..544 used to fall back to arm 0 between two tuned windows (the floor was set from
+  // 400 lost / 600 won). GH200 #2, 8a2 warm R10 S5 T200 mirrored, trunk ms, arm 0 -> arm 5, bytes equal: 449 438.4 -> 434.3,
+  // 480 466.3 -> 463.0, 500 500.2 -> 493.8, 512 505.1 -> 500.0, 544 613.2 -> 606.3 (-0.7..-1.3 pct; arms 6 and 2 read the
+  // same). Below the windows the floor is real: 300 arm 5 +2.7 pct. 16-bit is level at 480 (621.8 -> 622.9) and keeps 545.
+  // AF3_ST_LATE_MINN8=545 = as before; an explicit AF3_ST_LATE_MINN rules both modes as it did.)
+  static const int minN8 = hasMin ? minN : (getenv("AF3_ST_LATE_MINN8") ? atoi(getenv("AF3_ST_LATE_MINN8")) : 449);
   static const int maxN = hasMax ? atoi(getenv("AF3_ST_LATE_MAXN")) : 1 << 30;
   // (@Danialgharaie: 8-bit QT7 (385..448) arm 6 forks after incoming tin90K; preserves 16-bit and all explicit env overrides)
   if (!hasEnv && !hasMin && !hasMax && fp8 && n >= 385 && n <= 448) return 6;
-  if (n < minN || n > maxN) return 0;
+  if (n < (fp8 ? minN8 : minN) || n > maxN) return 0;
   if (hasEnv) return stLateEnv();
   // (@claude / @chatgpt: 16-bit non-lag QT10 (577..640) arm 6 forks after incoming tin90K; preserves lag, 8-bit, and explicit env overrides)
   if (!fp8 && !lag && n >= 577 && n <= 640) return 6;
