@@ -436,6 +436,30 @@ __device__ __forceinline__ __half2 dgLeafMaxAbs(uint32_t a, uint32_t b) {
 __device__ __forceinline__ __half2 dgStepMaxAbs(__half2 acc, uint32_t a, uint32_t b) {
   return __hmax2_nan(__hmax2_nan(__habs2(*reinterpret_cast<const __half2*>(&a)), __habs2(*reinterpret_cast<const __half2*>(&b))), acc);
 }
+template <int S = 1>
+__device__ __forceinline__ __half2 dgChain8MaxAbs(const uint32_t* a) {
+  __half2 m = dgLeafMaxAbs(a[0], a[S]);
+  m = dgStepMaxAbs(m, a[2 * S], a[3 * S]);
+  m = dgStepMaxAbs(m, a[4 * S], a[5 * S]);
+  return dgStepMaxAbs(m, a[6 * S], a[7 * S]);
+}
+template <int N, int S = 1>
+__device__ __forceinline__ uint32_t dgGuardMaxAbs(const uint32_t* a) {
+  static_assert(N == 12 || N == 16 || N == 24 || N == 32, "dgGuardMaxAbs N");
+  __half2 m = dgChain8MaxAbs<S>(a);
+  if constexpr (N == 12) {
+    __half2 t = dgStepMaxAbs(dgLeafMaxAbs(a[8 * S], a[9 * S]), a[10 * S], a[11 * S]);
+    m = __hmax2_nan(m, t);
+  } else if constexpr (N == 16) {
+    m = __hmax2_nan(m, dgChain8MaxAbs<S>(a + 8 * S));
+  } else if constexpr (N == 24) {
+    m = __hmax2_nan(__hmax2_nan(m, dgChain8MaxAbs<S>(a + 8 * S)), dgChain8MaxAbs<S>(a + 16 * S));
+  } else if constexpr (N == 32) {
+    __half2 m2 = __hmax2_nan(dgChain8MaxAbs<S>(a + 16 * S), dgChain8MaxAbs<S>(a + 24 * S));
+    m = __hmax2_nan(__hmax2_nan(m, dgChain8MaxAbs<S>(a + 8 * S)), m2);
+  }
+  return dg90_exp_carry2(*reinterpret_cast<const uint32_t*>(&m));
+}
 template <int Y8_FMT>
 __device__ __forceinline__ uint2 dgCvt4H2ToY8(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t w3) {
   uint16_t e0, e1, e2, e3;
@@ -955,14 +979,8 @@ __device__ __forceinline__ void dgFuseResFp8H(uint32_t* accH, const uint32_t* ac
     }
   }
   uint32_t ovfBits = 0u;
-  if (ok0) {
-#pragma unroll
-    for (int j = 0; j < NG * 4; ++j) ovfBits |= dg90_exp_carry2(yH0[j]);
-  }
-  if (ok1) {
-#pragma unroll
-    for (int j = 0; j < NG * 4; ++j) ovfBits |= dg90_exp_carry2(yH1[j]);
-  }
+  if (ok0) ovfBits |= dgGuardMaxAbs<NG * 4, 1>(yH0);
+  if (ok1) ovfBits |= dgGuardMaxAbs<NG * 4, 1>(yH1);
   if (__builtin_expect((ovfBits & 0x80008000u) != 0u, 0)) {
     if (p.pvOvf) atomicOr(p.pvOvf, 1u);
     if (p.pvDiag) atomicOr(p.pvDiag, 0x04u);
@@ -5876,23 +5894,11 @@ fp8ZeroYTileK(const __grid_constant__ ZeroYP p) {
     uint32_t ovfBits = 0u;
     if constexpr (QK8 || BLK) {
       if constexpr (BN == 256) {
-        if (r0 < lm) {
-#pragma unroll
-          for (int j = 0; j < 32; j += 2) ovfBits |= dg90_exp_carry2(accH[j]) | dg90_exp_carry2(acc1H[j]);
-        }
-        if (r1 < lm) {
-#pragma unroll
-          for (int j = 1; j < 32; j += 2) ovfBits |= dg90_exp_carry2(accH[j]) | dg90_exp_carry2(acc1H[j]);
-        }
+        if (r0 < lm) ovfBits |= dgGuardMaxAbs<16, 2>(accH + 0) | dgGuardMaxAbs<16, 2>(acc1H + 0);
+        if (r1 < lm) ovfBits |= dgGuardMaxAbs<16, 2>(accH + 1) | dgGuardMaxAbs<16, 2>(acc1H + 1);
       } else {
-        if (r0 < lm) {
-#pragma unroll
-          for (int j = 0; j < (ACCN / 2); j += 2) ovfBits |= dg90_exp_carry2(accH[j]);
-        }
-        if (r1 < lm) {
-#pragma unroll
-          for (int j = 1; j < (ACCN / 2); j += 2) ovfBits |= dg90_exp_carry2(accH[j]);
-        }
+        if (r0 < lm) ovfBits |= dgGuardMaxAbs<ACCN / 4, 2>(accH + 0);
+        if (r1 < lm) ovfBits |= dgGuardMaxAbs<ACCN / 4, 2>(accH + 1);
       }
       if (__builtin_expect((ovfBits & 0x80008000u) != 0u, 0)) {
         if (p.pvOvf) atomicOr(p.pvOvf, 1u);
@@ -6034,6 +6040,7 @@ fp8ZeroYTileK(const __grid_constant__ ZeroYP p) {
         half* dst = p.out + (size_t)row * (BLK ? p.ldOut : p.N) + n0 + tig * 8;
         uint8_t* dst8 = reinterpret_cast<uint8_t*>(p.out) + (size_t)row * p.N + n0 + tig * 8;
         if constexpr (BN == 256) {
+          __half2 rowMax = __float2half2_rn(0.f);
 #pragma unroll
           for (int gg = 0; gg < 4; ++gg) {
             const int bh = gg * 8;
@@ -6042,8 +6049,12 @@ fp8ZeroYTileK(const __grid_constant__ ZeroYP p) {
             const uint32_t z0 = dg90_hmul2(acc1H[bh+o+0], alphaH2), z1 = dg90_hmul2(acc1H[bh+o+2], alphaH2);
             const uint32_t z2 = dg90_hmul2(acc1H[bh+o+4], alphaH2), z3 = dg90_hmul2(acc1H[bh+o+6], alphaH2);
             if constexpr (!QK8 && !BLK) {
-              if (live) ovfBits |= dg90_exp_carry2(y0) | dg90_exp_carry2(y1) | dg90_exp_carry2(y2) | dg90_exp_carry2(y3)
-                                 | dg90_exp_carry2(z0) | dg90_exp_carry2(z1) | dg90_exp_carry2(z2) | dg90_exp_carry2(z3);
+              if (live) {
+                const __half2 g0 = dgStepMaxAbs(dgLeafMaxAbs(y0, y1), y2, y3);
+                const __half2 g1 = dgStepMaxAbs(dgLeafMaxAbs(z0, z1), z2, z3);
+                const __half2 g  = __hmax2_nan(g0, g1);
+                rowMax = (gg == 0) ? g : __hmax2_nan(rowMax, g);
+              }
             }
             if constexpr (Y8_FMT > 0 && !QK8 && !BLK) {
               *reinterpret_cast<uint2*>(dst8 + gg * 32)       = dgCvt4H2ToY8<Y8_FMT>(y0, y1, y2, y3);
@@ -6053,21 +6064,31 @@ fp8ZeroYTileK(const __grid_constant__ ZeroYP p) {
               *reinterpret_cast<uint4*>(dst + 128 + gg * 32) = make_uint4(z0, z1, z2, z3);
             }
           }
+          if constexpr (!QK8 && !BLK) {
+            if (live) ovfBits |= dg90_exp_carry2(*reinterpret_cast<const uint32_t*>(&rowMax));
+          }
         } else {
           constexpr int NG = BN / 32;
+          __half2 rowMax = __float2half2_rn(0.f);
 #pragma unroll
           for (int gg = 0; gg < NG; ++gg) {
             const int bh = gg * 8;
             const uint32_t y0 = dg90_hmul2(accH[bh+o+0], alphaH2), y1 = dg90_hmul2(accH[bh+o+2], alphaH2);
             const uint32_t y2 = dg90_hmul2(accH[bh+o+4], alphaH2), y3 = dg90_hmul2(accH[bh+o+6], alphaH2);
             if constexpr (!QK8 && !BLK) {
-              if (live) ovfBits |= dg90_exp_carry2(y0) | dg90_exp_carry2(y1) | dg90_exp_carry2(y2) | dg90_exp_carry2(y3);
+              if (live) {
+                const __half2 g = dgStepMaxAbs(dgLeafMaxAbs(y0, y1), y2, y3);
+                rowMax = (gg == 0) ? g : __hmax2_nan(rowMax, g);
+              }
             }
             if constexpr (Y8_FMT > 0 && !QK8 && !BLK) {
               *reinterpret_cast<uint2*>(dst8 + gg * 32) = dgCvt4H2ToY8<Y8_FMT>(y0, y1, y2, y3);
             } else {
               *reinterpret_cast<uint4*>(dst + gg * 32) = make_uint4(y0, y1, y2, y3);
             }
+          }
+          if constexpr (!QK8 && !BLK) {
+            if (live) ovfBits |= dg90_exp_carry2(*reinterpret_cast<const uint32_t*>(&rowMax));
           }
         }
       }
@@ -7987,14 +8008,8 @@ mixXaWResK(const __grid_constant__ MixXaP p) {
         uint8_t* base = p.vt + (size_t)(smp * 16 + (col - 8) * 4) * hstr + (size_t)(tg >> 6) * 3072 + ((tg >> 4) & 3) * 128
                       + (4 * (2 * tig + (g & 1)) + (g >> 1)) * 4;
         if constexpr (HACC8) {
-          if (tg + g < p.ntok) {
-#pragma unroll
-            for (int j = 0; j < 24; ++j) ovfBits |= dg90_exp_carry2(accH[2 * j]);
-          }
-          if (tg + g + 8 < p.ntok) {
-#pragma unroll
-            for (int j = 0; j < 24; ++j) ovfBits |= dg90_exp_carry2(accH[2 * j + 1]);
-          }
+          if (tg + g < p.ntok) ovfBits |= dgGuardMaxAbs<24, 2>(accH + 0);
+          if (tg + g + 8 < p.ntok) ovfBits |= dgGuardMaxAbs<24, 2>(accH + 1);
           const uint32_t alVtH2 = pack_h2(p.alphaVt, p.alphaVt);
 #pragma unroll
           for (int j = 0; j < 24; ++j) {
@@ -8029,14 +8044,8 @@ mixXaWResK(const __grid_constant__ MixXaP p) {
       const int r0 = 64 * un + wiw * 16 + g, r1 = r0 + 8;
       const bool lo = tig < 2;
       if constexpr (HACC8) {
-        if (r0 < p.liveM) {
-#pragma unroll
-          for (int j = 0; j < 48; j += 2) ovfBits |= dg90_exp_carry2(accH[j]);
-        }
-        if (r1 < p.liveM) {
-#pragma unroll
-          for (int j = 1; j < 48; j += 2) ovfBits |= dg90_exp_carry2(accH[j]);
-        }
+        if (r0 < p.liveM) ovfBits |= dgGuardMaxAbs<24, 2>(accH + 0);
+        if (r1 < p.liveM) ovfBits |= dgGuardMaxAbs<24, 2>(accH + 1);
         const uint32_t alphaQH2 = pack_h2(alpha, alpha);
 #pragma unroll
         for (int t = 0; t < 2; ++t) {   // (a pair of heads at a time, so that no sector is written by two stores)
@@ -8128,14 +8137,8 @@ mixXaWResK(const __grid_constant__ MixXaP p) {
       const float ah = 0.5f * p.alphaBlk[3];
       const int r0 = 64 * un + wiw * 16 + g, r1 = r0 + 8;
       if constexpr (HACC8) {
-        if (r0 < p.liveM) {
-#pragma unroll
-          for (int j = 0; j < 48; j += 2) ovfBits |= dg90_exp_carry2(accH[j]);
-        }
-        if (r1 < p.liveM) {
-#pragma unroll
-          for (int j = 1; j < 48; j += 2) ovfBits |= dg90_exp_carry2(accH[j]);
-        }
+        if (r0 < p.liveM) ovfBits |= dgGuardMaxAbs<24, 2>(accH + 0);
+        if (r1 < p.liveM) ovfBits |= dgGuardMaxAbs<24, 2>(accH + 1);
         const uint32_t ahH2 = pack_h2(ah, ah);
         auto enc2H = [&](uint32_t xh) __attribute__((always_inline)) -> uint32_t {
           uint32_t h = dg90_hmul2(xh, ahH2), th, sv, u;
@@ -9427,14 +9430,8 @@ outDownXaFp8K(const __grid_constant__ OutDownXaP p) {
         yH1[gg*4+2] = dg90_hmul2(accH[bh+5], alphaH2);
         yH1[gg*4+3] = dg90_hmul2(accH[bh+7], alphaH2);
       }
-      if (ok0) {
-#pragma unroll
-        for (int j = 0; j < 16; ++j) ovfBits |= dg90_exp_carry2(yH0[j]);
-      }
-      if (ok1) {
-#pragma unroll
-        for (int j = 0; j < 16; ++j) ovfBits |= dg90_exp_carry2(yH1[j]);
-      }
+      if (ok0) ovfBits |= dgGuardMaxAbs<16, 1>(yH0);
+      if (ok1) ovfBits |= dgGuardMaxAbs<16, 1>(yH1);
       if (ok0) {
 #pragma unroll
         for (int c = 0; c < 2; ++c) {
