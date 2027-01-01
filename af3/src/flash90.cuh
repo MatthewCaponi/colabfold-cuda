@@ -3636,6 +3636,21 @@ inline bool sp16WillRun(const Params& p, int mode, bool allowNo195 = false) {
   ps.bHint = (uint8_t)(biasHintMode() & 1);
   return flFrozen16(ps, true) || (allowNo195 && flFrozen16No195(ps, true));
 }
+
+inline LF_TLS bool RESCUE_PASS = false;
+inline int rescueMode() {
+  static const int value = [] {
+    const char* s = getenv("AF3_RESCUE");
+    if (!s || !*s) return 0;
+    char* end = nullptr;
+    long x = strtol(s, &end, 10);
+    if (*end || x < 0 || x > 599 || (x && x % 100 == 0)) {
+      fprintf(stderr, "Invalid AF3_RESCUE\n"); lfExit(1);
+    }
+    return (int)x;
+  }();
+  return value;
+}
 inline void launchSpSel(const Params& pIn, const void* qPtr, const void* kPtr, int qLayout, int kStrideInfo, bool is8) {
   if (spReuse()) {
     SP_SLOT = GATE_OUT.spKey;
@@ -3770,11 +3785,21 @@ inline void launchSpSel(const Params& pIn, const void* qPtr, const void* kPtr, i
     if (spSoftEnv()) {
       const int spXcUse = (is8 && spLate8Env() == 3 && pIn.n >= spLate8MinNEnv() && !isConfSlot && spXcEnv() > 0) ? spXcEnv() : 0;
       if (spSoftSetXcActive) spSoftSetXcActive(spXcUse);
+      int kRescue = psSel.tailHA;
+      const int rescue = rescueMode();
+      // Encode a trial only in the accelerated selector, never in the fallback.
+      if (rescue && is8 && RESCUE_PASS && SPARSE_SELECT_PASS && spLate8Env() == 3 &&
+          SP_SLOT == GATE_OUT.spKey && SP_SLOT >= 4 && SP_SLOT < SP_CONF_SLOT_BASE &&
+          (psSel.tailHB & 2) && spPoolEnv() == 50 && kRescue <= 32) {
+        kRescue = std::max(3, kRescue) | (rescue << 8) | (1 << 24);
+      }
       if ((!spLast2 || spNrLastEnv(is8) == 2) && spSoftWgmmaSelect && spSoftWgmmaSelect(
               psSel.qBias, qPtr, kPtr, qLayout, kStrideInfo, kvRg4,
               reinterpret_cast<uint32_t*>(psSel.out), pIn.n, pIn.heads,
-              psSel.tailHB, psSel.tailHA, (uint32_t)psSel.tailP, (uint32_t)psSel.tailTotS,
+              psSel.tailHB, kRescue, (uint32_t)psSel.tailP, (uint32_t)psSel.tailTotS,
               spPoolEnv(), spThrUse, (float)spFloorUse * 0.01f, qkSc, is8, STREAM, spLast2 ? 2 : 1, spLastStag ? 1 : 0)) {
+        if (kRescue >= (1 << 24) && getenv("AF3_RESCUE_TRACE"))
+          fprintf(stderr, "[RESCUE] n=%d slot=%d mode=%d xc=%d\n", pIn.n, (int)SP_SLOT, rescue, spXcUse);
         if (spSoftSetXcActive) spSoftSetXcActive(0);
         return;
       }

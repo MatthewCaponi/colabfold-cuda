@@ -1441,6 +1441,7 @@ static int foldMain(int argc, char** argv) {
             if ((q == pass) || (((spSelMask >> std::min(idx, 31)) & 1u) != 0u)) ++remSpSel;
         }
         fl90::SPARSE_SELECT_PASS = wantSpSel;
+        fl90::RESCUE_PASS = pass == 1 && spPassIdx == 1 && wantSpReuse && wantSpSel && spSelMask == 3u;
         fl90::SP_REM_SEL = (wantSpReuse && wantSpSel) ? remSpSel : 0;     // (fable #1269)
         if (trunkTomaTraceOn()) {
           if (wantTT) appendPass(ttPassLog, pass);

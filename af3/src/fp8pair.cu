@@ -606,7 +606,7 @@ __global__ void __launch_bounds__(256, 4) spSoftWgmma2WgFusedK(
 
   const float thr = 0.01f * (float)thrPct;
   const bool forceDense = (sBad != 0u) || (massFloor >= 1.f);
-  auto pickMask = [&](float myP, uint32_t fMask, bool all, uint32_t xcMask) -> uint32_t {
+  auto pickMask = [&](float myP, uint32_t fMask, bool all, uint32_t xcMask, int start, int width, int halfId, uint32_t qBits) -> uint32_t {
     if (forceDense || all) return fullM;
     const float pSum = wsum32(myP);
     myP = (pSum > 0.f) ? (myP / pSum) : ((lane < tiles) ? (1.f / (float)tiles) : 0.f);
@@ -615,7 +615,15 @@ __global__ void __launch_bounds__(256, 4) spSoftWgmma2WgFusedK(
     const uint32_t xcAvail = (xcKeep > 0) ? (xcMask & ~fMask & fullM) : 0u;
     const float xcMul = (xcKeep > 0 && ((xcAvail >> lane) & 1u) != 0u) ? (1.f + 0.5f * (float)xcKeep) : 1.f;
     const float rankP = myP * xcMul;
-    while ((kept < massFloor || __popc(m) < minKeep || thrPct > 0) && m != fullM) {
+    const int cfg = IS8 && (minKeep & (1 << 24)) ? ((minKeep >> 8) & 1023) : 0;
+    const int minCount = cfg ? (minKeep & 255) : minKeep;
+    const int policy = cfg / 100;
+    const float floorRescue = (cfg % 100) * 0.01f;
+    uint32_t first = 0;
+    // Protect mixed query groups in policies 2 and 3, even if the ranked
+    // cross-chain keys do not change. Cross bits come from C401 itself.
+    const bool allowTrim = cfg && !((policy == 2 || policy == 3) && (qBits & xcMask));
+    while ((kept < massFloor || __popc(m) < minCount || thrPct > 0) && m != fullM) {
       const bool av = (lane < tiles) && (((m >> lane) & 1u) == 0u);
       const uint32_t cu = (av && rankP > 0.f) ? __float_as_uint(rankP) : 0u;
       uint32_t bu;
@@ -625,9 +633,34 @@ __global__ void __launch_bounds__(256, 4) spSoftWgmma2WgFusedK(
       const int pick = __ffs((int)tie) - 1;
       const float bestRankV = (bu > 0u) ? __uint_as_float(bu) : 0.f;
       const float trueV = __shfl_sync(~0u, myP, pick);
-      if (thrPct > 0 && kept >= massFloor && __popc(m) >= minKeep && bestRankV * (float)tiles < thr) break;
+      if (thrPct > 0 && kept >= massFloor && __popc(m) >= minCount && bestRankV * (float)tiles < thr) break;
+      // The preceding test is the original C401 stop. This branch only
+      // shortens a C401 mask. The ranking, tie breaks and native ceiling stay intact.
+      if (allowTrim && !first && __popc(m) >= minCount) {
+        float worst = 1.f;
+        for (int q = start; q < start + width && q < tiles; ++q) {
+          const float v = sAcc[halfId][q][lane];
+          const float cov = wsum32(((m >> lane) & 1u) ? v : 0.f);
+          worst = fminf(worst, cov);
+        }
+        // Variant 4 protects a big next key. Variant 5 discounts the
+        // coverage of an item whose query tiles disagree.
+        bool ok = worst >= floorRescue;
+        if (policy == 4 && bestRankV * (float)tiles >= 2.0f) ok = false;
+        if (policy == 5 && worst < 0.55f * kept) ok = false;
+        if (ok) {
+          first = m;
+          if (!xcMask) break;
+        }
+      }
       m |= (1u << pick);
       if (trueV > 0.f) kept += trueV;
+    }
+    if (first) {
+      // If native C401 added a cross key, 1 and 3 preserve the whole
+      // original mask. Other modes add back every native cross key.
+      const uint32_t lostCross = (m & ~first) & xcMask;
+      if (!(lostCross && (policy == 1 || policy == 3))) m = first | lostCross;
     }
     if (__popc(m) < 3) m = (m | 7u) & fullM;
     return m & fullM;
@@ -679,7 +712,7 @@ __global__ void __launch_bounds__(256, 4) spSoftWgmma2WgFusedK(
         }
       }
       const uint32_t xcM = (xcKeep > 0) ? (xcTbl.cross[(8 * g8) >> 6] | ((8 * g8 + 4 < N) ? xcTbl.cross[(8 * g8 + 4) >> 6] : 0u)) : 0u;
-      const uint32_t m = pickMask(myP, fMask, all, xcM);
+      const uint32_t m = pickMask(myP, fMask, all, xcM, qt0, nq, 0, qBits);
       if (lane == 0) {
         for (int hf = 0; hf < nLiveHf; ++hf) {
           uint32_t* dst = itemMaskG + ((2 * g8 + hf) * H + h) * 32;
@@ -700,7 +733,7 @@ __global__ void __launch_bounds__(256, 4) spSoftWgmma2WgFusedK(
           if (spDiag & 8) { if (rt > 0) fMask |= (1u << (rt - 1)); if (rt + 1 < tiles) fMask |= (1u << (rt + 1)); }
         }
         const uint32_t xcM = (xcKeep > 0) ? xcTbl.cross[(rg * 4) >> 6] : 0u;
-        const uint32_t m = pickMask(myP, fMask, all, xcM);
+        const uint32_t m = pickMask(myP, fMask, all, xcM, qt0, nq, hf, qBits);
         if (lane == 0) {
           uint32_t* dst = itemMaskG + (rg * H + h) * 32;
           for (int q = qt0; q < qt0 + nq && q < tiles; ++q) dst[q] = m;
