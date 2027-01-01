@@ -714,17 +714,26 @@ inline bool contractPb8Impl(int np, int L, size_t cs, int C, float alpha, const 
     }
     return true;
   }
-  constexpr int bn = 208;
-  ParamsPb8 q{};
-  q.ma = tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, x, dims, str16, { 64, (uint32_t)BM, 1 }, CU_TENSOR_MAP_SWIZZLE_128B);
-  q.mb = tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, y, dims, str16, { 64, (uint32_t)bn, 1 }, CU_TENSOR_MAP_SWIZZLE_128B);
-  q.mp = tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_UINT8, p, dims, str8, { (uint32_t)bn, 64, 1 }, CU_TENSOR_MAP_SWIZZLE_NONE);
-  q.MT = (L + BM - 1) / BM; q.NT = (L + bn - 1) / bn; q.tiles = C * q.MT * q.NT; q.kt = (L + 63) / 64;
-  q.trig = trig; q.alpha = alpha; q.dScale = dScale; q.pvOvf = pvOvf;
-  if (lastKs == 1) launchPb8General<208, 1, PAIR>(q, sms);
-  else if (lastKs == 2) launchPb8General<208, 2, PAIR>(q, sms);
-  else if (lastKs == 3) launchPb8General<208, 3, PAIR>(q, sms);
-  else launchPb8General<208, 4, PAIR>(q, sms);
+  auto run = [&](auto width) {
+    constexpr int bn = decltype(width)::value;
+    ParamsPb8 q{};
+    q.ma = tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, x, dims, str16, { 64, (uint32_t)BM, 1 }, CU_TENSOR_MAP_SWIZZLE_128B);
+    q.mb = tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, y, dims, str16, { 64, (uint32_t)bn, 1 }, CU_TENSOR_MAP_SWIZZLE_128B);
+    q.mp = tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_UINT8, p, dims, str8, { (uint32_t)bn, 64, 1 }, CU_TENSOR_MAP_SWIZZLE_NONE);
+    q.MT = (L + BM - 1) / BM; q.NT = (L + bn - 1) / bn; q.tiles = C * q.MT * q.NT; q.kt = (L + 63) / 64;
+    q.trig = trig; q.alpha = alpha; q.dScale = dScale; q.pvOvf = pvOvf;
+    if (lastKs == 1) launchPb8General<bn, 1, PAIR>(q, sms);
+    else if (lastKs == 2) launchPb8General<bn, 2, PAIR>(q, sms);
+    else if (lastKs == 3) launchPb8General<bn, 3, PAIR>(q, sms);
+    else launchPb8General<bn, 4, PAIR>(q, sms);
+  };
+  // Four stages, paired stores. Preserve the 16 mod 32 byte row pitch.
+  // Above two stock tiles, try two wider tiles first, then three narrower ones.
+  if constexpr (PAIR == 2) {
+    if (L > 2 * BN && L <= 2 * 240) { run(std::integral_constant<int, 240>{}); return true; }
+    if (L > 2 * 240 && L <= 3 * 176) { run(std::integral_constant<int, 176>{}); return true; }
+  }
+  run(std::integral_constant<int, BN>{});
   return true;
 }
 
