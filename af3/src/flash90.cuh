@@ -794,7 +794,7 @@ inline PvHaccPlan pvHaccPlan(int n, int heads, int D, bool k8, bool q8, bool who
 // EF24 softmax the measurement ran: mode 3 with approximate exps)
 inline bool blk32kRhAuto(int n) {
   if (fl4x3B32On(n)) return true;
-  const int last = (n - 1) % BK + 1, qt1 = (n + BQ - 1) / BQ;
+  const int last = flTail16(n), qt1 = (n + BQ - 1) / BQ;
   if (last <= 32 || last > 48 || (qt1 % 4) == 1 || !lfmath::allowApprox() || !approxExpAllowed()) return false;
   return pvHaccPlan(n, 4, 32, false, false).mode == 3;
 }
@@ -4998,7 +4998,7 @@ void runR(const half* qkvg, const half* bias, int stride, OT* out, int n, int he
         static const bool s16_4x2Env = !(getenv("AF3_FL_S16_4X2") && !atoi(getenv("AF3_FL_S16_4X2")));
         if (sms >= 114 && p.noGate && !GATE_OUT.k8 && heads == 4 &&
             (n >= (s600_4x2 ? std::min(577, s16StreamLo()) : 641) || (s600_4x2 && streamLow(n))) && (n <= flFastMax(false) || (long4x2On && s16_4x2Env))) {
-          const int last = (n - 1) % BK + 1;
+          const int last = heads == 4 && D == 32 ? flTail16(n) : (n - 1) % BK + 1;
           static const bool lbOn = (getenv("AF3_FL_LB") && atoi(getenv("AF3_FL_LB")));
           if (lbOn && n >= 769 && n <= 832 && (sms % 52 != 0 || rg4 % (sms / 52) == 0)) {
             // Astra 966e2dd1: 4D 4-row K/V TMA box for WRAP13 unrolled 12+1 ring

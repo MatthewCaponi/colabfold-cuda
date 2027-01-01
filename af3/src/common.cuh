@@ -380,8 +380,16 @@ inline bool p6_16On() {
 }
 // (#789 / #792, Danial Gharaie 1,008) 16-bit level-2 P6 lengths below 1,300 pairing Blk32K + biasT16 + Q16_PACKED:
 // qt=16: 1,000 (SPLIT + Q6) and 1,008 (4x4 RH48); qt=18..20: LAST 33..48 (ROW_HEADS) or LAST 64 (full-tile 4x4; 49..63 excluded).
-inline bool blk32kP6Win(int n) {
+// (claude, length generality) Keys of the last tile as the 16-bit 4x4 reader's LAST sees them. The 48-key body has the best form (row heads,
+// Blk32K, packed Q, P6, head pairs); the 32-key body has none of them and costs more a tile. Every plane is written in whole 64-key tiles,
+// so a tail of 17..32 may run as 48: one rule for reader and producers. AF3_TAIL48=0: tails as they are
+inline bool tail48On() { static const bool v = !(getenv("AF3_TAIL48") && !atoi(getenv("AF3_TAIL48"))); return v && p6_16On(); }
+inline int flTail16(int n) {
   const int q = (n + 63) / 64, last = (n - 1) % 64 + 1;
+  return tail48On() && !PV_HACC_OFF && !PV_HACC_HOLD && q >= 18 && q <= 20 && last > 16 && last <= 32 ? 48 : last;
+}
+inline bool blk32kP6Win(int n) {
+  const int q = (n + 63) / 64, last = flTail16(n);
   const bool rh = last > 32 && last <= 48;
   return p6_16On() && ((q == 16 && rh && (n & 7) == 0) || (q >= 18 && q <= 20 && (rh || last == 64)));
 }
@@ -426,7 +434,11 @@ inline bool blk32kPadOn(int n) {
   const bool denseShort16 = (blk32kPadEnv() >= 3) && denseShort16Ok && n >= 1300 && n <= 1408 &&
                             (((n - 1) % 64) + 1) <= 16 && (((n + 63) / 64) % 4) == 2 &&
                             !PV_HACC_OFF && !PV_HACC_HOLD && !CONF_LAST_BLOCK;
-  if (!blk32kPadPass() && !denseShort16) return false;
+  // (the 48-key form reads partial row groups as well: same pad)
+  const int qP = (n + 63) / 64, lP = flTail16(n);
+  const bool dense48 = blk32kPadEnv() >= 3 && denseShort16Ok && tail48On() && qP >= 18 && qP <= 20 && lP > 32 && lP <= 48 &&
+                       !PV_HACC_OFF && !PV_HACC_HOLD && !CONF_LAST_BLOCK;
+  if (!blk32kPadPass() && !denseShort16 && !dense48) return false;
   const size_t T = (size_t)(n + 63) / 64;
   return (size_t)256 * n * n + (size_t)32768 * blk32kRows(n) * T <= (size_t)1024 * n * n;
 }

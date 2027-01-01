@@ -1706,6 +1706,9 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
   const int tid = threadIdx.x, wg = tid >> 7, lane = tid & 31;
   const int n = p.n, heads = p.heads, tiles = p.nk ? p.nk : ((n + BK - 1) / BK);
   const int qt1 = (n + BQ - 1) / BQ, rg4 = (p.rows + 3) / 4;
+  // First 8-key block of a last tile of N keys that may hold keys past n. 48 serves tails of 17..48 (flTail16), the others 16 keys of slack.
+  // (loadBiasHi of the SPLIT body masks keys 32..47 only: SPLIT is 16 query tiles, flTail16 widens 18..20 only)
+  auto padFirst = [](int N) constexpr { return N == 48 ? 2 : N / 8 - 2; };
   // (claude, #154) quads, then triples: qt1 = 4 nQuad + 3 nTrip (below: nTrip = the QUAD count, nPair = the TRIPLE
   // count, isPair = a triple item - the 4x3 names kept so the diff stays small)
   const int nPair = (4 - (qt1 % 4)) % 4;
@@ -2473,7 +2476,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
       if constexpr (IS_LAST) {
         const int baseJ = t * BK + 2 * tig;
 #pragma unroll
-        for (int nb = N / 8 - 2; nb < N / 8; ++nb) { // ChatGPT #307: LAST = ceil(last/16)*16
+        for (int nb = padFirst(N); nb < N / 8; ++nb) { // ChatGPT #307: LAST = ceil(last/16)*16
           const int j = baseJ + nb * 8;
           if (j + 1 >= n) {
             if (j >= n) { S[2 * nb] = 0xfc00fc00u; S[2 * nb + 1] = 0xfc00fc00u; }
@@ -2507,7 +2510,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
       if constexpr (IS_LAST) {
         const int baseJ = t * BK + 2 * tig;
 #pragma unroll
-        for (int nb = N / 8 - 2; nb < N / 8; ++nb) {
+        for (int nb = padFirst(N); nb < N / 8; ++nb) {
           const int j = baseJ + nb * 8;
           if (j + 1 >= n) {
             if (j >= n) { S[2 * nb] = 0xfc00fc00u; S[2 * nb + 1] = 0xfc00fc00u; }
@@ -2665,7 +2668,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
           if constexpr (IS_LAST) {
             const int baseJ = t * BK + 2 * tig;
 #pragma unroll
-            for (int nb = N / 8 - 2; nb < N / 8; ++nb) {
+            for (int nb = padFirst(N); nb < N / 8; ++nb) {
               const int j = baseJ + nb * 8;
               if (j + 1 >= n) {
                 if (j >= n) { S[2 * nb] = 0xfc00fc00u; S[2 * nb + 1] = 0xfc00fc00u; }
@@ -2910,7 +2913,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
         if constexpr (IS_LAST) {
           const int baseJ = t * BK + 2 * tig;
 #pragma unroll
-          for (int nb = N / 8 - 2; nb < N / 8; ++nb) {
+          for (int nb = padFirst(N); nb < N / 8; ++nb) {
             const int j = baseJ + nb * 8;
             if (j + 1 >= n) {
               if (j >= n) { S[2 * nb] = 0xfc00fc00u; S[2 * nb + 1] = 0xfc00fc00u; }
