@@ -261,7 +261,7 @@ __global__ void __launch_bounds__(128, 6) repackSmpToBiasWgK(
 }
 
 // Kernel 2: 2-WG Fused WGMMA-V2 true-softmax selector (256 threads = 2 independent WGs for hf=0 & hf=1 + fused Pool + Mask).
-struct SpXcTable { uint32_t cross[32]; };
+struct SpXcTable { uint32_t cross[32]; uint32_t inter[32]; };     // (inter[t]: tiles holding a token of another chain than SOME token of t - a tile of two chains counts)
 static thread_local SpXcTable gXcTbl = {};
 static thread_local int gXcKeep = 0;
 static thread_local int gXcActive = 0;
@@ -278,7 +278,7 @@ __global__ void __launch_bounds__(256, 4) spSoftWgmma2WgFusedK(
     int itemKind, int spDiag, int minKeep,
     uint32_t shKey, uint32_t shAll, int poolPct, int thrPct, float massFloor,
     const uint4* __restrict__ biasWg2 = nullptr, const uint32_t* __restrict__ negInfMask2 = nullptr, int nr = 1,
-    SpXcTable xcTbl = {}, int xcKeep = 0) {
+    SpXcTable xcTbl = {}, int xcArg = 0) {
 #if SPSW_SM90
   const int tid  = (int)threadIdx.x;
   const int wg   = tid >> 7;      // 0 = hf0, 1 = hf1
@@ -606,8 +606,13 @@ __global__ void __launch_bounds__(256, 4) spSoftWgmma2WgFusedK(
 
   const float thr = 0.01f * (float)thrPct;
   const bool forceDense = (sBad != 0u) || (massFloor >= 1.f);
-  auto pickMask = [&](float myP, uint32_t fMask, bool all, uint32_t xcMask, int start, int width, int halfId) -> uint32_t {
-    if (forceDense || all) return fullM;
+  // (bits 8.. of xcArg, AF3_FL_SP_INTER_F: floor in pct for items whose queries lie in another chain than the row - the pairs of an interface)
+  const int xcKeep = xcArg & 255;
+  const float interFloor = 0.01f * (float)(xcArg >> 8);
+  auto pickMask = [&](float myP, uint32_t fMask, bool all, uint32_t xcMask, uint32_t interM, int start, int width, int halfId) -> uint32_t {
+    const uint32_t itemQ = ((1u << width) - 1u) << start;
+    const float massFloorI = (interFloor > massFloor && (interM & itemQ & fullM) != 0u) ? interFloor : massFloor;
+    if (forceDense || all || (interFloor >= 1.f && massFloorI >= 1.f)) return fullM;
     const float pSum = wsum32(myP);
     myP = (pSum > 0.f) ? (myP / pSum) : ((lane < tiles) ? (1.f / (float)tiles) : 0.f);
     uint32_t m = fMask & fullM;
@@ -619,7 +624,7 @@ __global__ void __launch_bounds__(256, 4) spSoftWgmma2WgFusedK(
     const int flex = custom ? (minKeep >> 20) - 1 : -1;
     const bool allowTwo = custom && spDiag == (2 | 96 | 128);
     const uint32_t physicalLast = 1u << (tiles - 1);
-    while ((kept < massFloor || __popc(m) < minKeep || thrPct > 0) && m != fullM) {
+    while ((kept < massFloorI || __popc(m) < minKeep || thrPct > 0) && m != fullM) {
       const bool tryTwo = allowTwo && __popc(m) == 2 && !(m & physicalLast);
       bool covered = false;
       if (custom && (tryTwo || __popc(m) >= 3)) {
@@ -650,7 +655,7 @@ __global__ void __launch_bounds__(256, 4) spSoftWgmma2WgFusedK(
       const int pick = __ffs((int)tie) - 1;
       const float bestRankV = (bu > 0u) ? __uint_as_float(bu) : 0.f;
       const float trueV = __shfl_sync(~0u, myP, pick);
-      if (thrPct > 0 && kept >= massFloor && __popc(m) >= minKeep && bestRankV * (float)tiles < thr) break;
+      if (thrPct > 0 && kept >= massFloorI && __popc(m) >= minKeep && bestRankV * (float)tiles < thr) break;
       m |= (1u << pick);
       if (trueV > 0.f) kept += trueV;
     }
@@ -704,8 +709,8 @@ __global__ void __launch_bounds__(256, 4) spSoftWgmma2WgFusedK(
           if (spDiag & 8) { if (rt1 > 0) fMask |= (1u << (rt1 - 1)); if (rt1 + 1 < tiles) fMask |= (1u << (rt1 + 1)); }
         }
       }
-      const uint32_t xcM = (xcKeep > 0) ? (xcTbl.cross[(8 * g8) >> 6] | ((8 * g8 + 4 < N) ? xcTbl.cross[(8 * g8 + 4) >> 6] : 0u)) : 0u;
-      const uint32_t m = pickMask(myP, fMask, all, xcM, qt0, nq, -1);
+      const uint32_t xcM = (xcArg > 0) ? (xcTbl.cross[(8 * g8) >> 6] | ((8 * g8 + 4 < N) ? xcTbl.cross[(8 * g8 + 4) >> 6] : 0u)) : 0u;
+      const uint32_t m = pickMask(myP, fMask, all, xcM, (xcArg > 255) ? (xcTbl.inter[(8 * g8) >> 6] | ((8 * g8 + 4 < N) ? xcTbl.inter[(8 * g8 + 4) >> 6] : 0u)) : 0u, qt0, nq, -1);
       if (lane == 0) {
         for (int hf = 0; hf < nLiveHf; ++hf) {
           uint32_t* dst = itemMaskG + ((2 * g8 + hf) * H + h) * 32;
@@ -725,8 +730,8 @@ __global__ void __launch_bounds__(256, 4) spSoftWgmma2WgFusedK(
           if (rt < tiles) fMask |= (1u << rt);
           if (spDiag & 8) { if (rt > 0) fMask |= (1u << (rt - 1)); if (rt + 1 < tiles) fMask |= (1u << (rt + 1)); }
         }
-        const uint32_t xcM = (xcKeep > 0) ? xcTbl.cross[(rg * 4) >> 6] : 0u;
-        const uint32_t m = pickMask(myP, fMask, all, xcM, qt0, nq, hf);
+        const uint32_t xcM = (xcArg > 0) ? xcTbl.cross[(rg * 4) >> 6] : 0u;
+        const uint32_t m = pickMask(myP, fMask, all, xcM, (xcArg > 255) ? xcTbl.inter[(rg * 4) >> 6] : 0u, qt0, nq, hf);
         if (lane == 0) {
           uint32_t* dst = itemMaskG + (rg * H + h) * 32;
           for (int q = qt0; q < qt0 + nq && q < tiles; ++q) dst[q] = m;
@@ -789,6 +794,7 @@ struct SoftWgState {
 
 }  // namespace spsw
 
+extern "C" void spSoftSetInterMasks(const uint32_t* m) { for (int i = 0; i < 32; ++i) spsw::gXcTbl.inter[i] = m[i]; }
 extern "C" void spSoftSetXcMasks(const uint32_t* crossMasks, int xcKeep) {
   if (crossMasks) {
     for (int i = 0; i < 32; ++i) spsw::gXcTbl.cross[i] = crossMasks[i];

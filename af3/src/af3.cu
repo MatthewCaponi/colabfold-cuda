@@ -1055,9 +1055,15 @@ static int foldMain(int argc, char** argv) {
     // (--spatt is the one permission. --toma alone stays dense as before; --spatt --toma allows both on eligible shapes - what an
     //  explicit AF3_FL_SP_MODE or AF3_TOMA_WITH_SPARSE=1 did under --toma. AF3_FL_SP_MODE=0 still forces dense.)
     const bool spAllowedByMode = lfmath::allowSpatt();
+    fl90::SP_POLY_CHAINS = 0; fl90::SP_CX = fl90::SP_CXP = false;     // (a fold that is not eligible must not inherit the last one's rule)
     if ((fl90::spModeEnv() == 1 || fl90::spModeEnv() == 2 || fl90::spModeEnv() == 9) && hopperKernels() && lfmath::allowApprox2() && spAllowedByMode) {
       (void)fl90::spBufDev();   // pre-capture deterministic scratch
       fl90::spFoldReset();
+      if (fl90::spCxEnv() > 0 && fp8TriHopper() && M.has("batch.asymId")) {     // (before the tile tables: they read it)
+        const int* as = M.i("batch.asymId"); const int* lig = M.has("batch.isLigand") ? M.i("batch.isLigand") : nullptr; std::set<int> c; bool anyLig = false;
+        for (int i = 0; i < t.n; ++i) if (lig && lig[i] != 0) anyLig = true; else c.insert(as[i]);
+        fl90::SP_POLY_CHAINS = (int)c.size(); fl90::SP_CXP = c.size() > 1; fl90::SP_CX = fl90::SP_CXP || (fl90::spCxEnv() > 1 && c.size() == 1 && anyLig);
+      }
       fl90::spShortTiles(M.has("batch.asymId") ? M.i("batch.asymId") : nullptr, t.n, fp8TriHopper());
       // (the covered rule needs an alignment behind it: a chain with fewer than AF3_FL_SP_COVER_ROWS own rows keeps the stock masks)
       fl90::SP_THIN_MSA = fp8TriHopper() && fl90::spCoverRowsEnv() > 0 && !msaChainsReach(t, fl90::spCoverRowsEnv());
@@ -1390,9 +1396,12 @@ static int foldMain(int argc, char** argv) {
     };
     if (ttCanTry && ttP0 == 0) maybeBuildTTPlan(false);
     int spPassIdx = 0;
+    // (AF3_FL_SP_CX_LO=<k>: a job with two or more polymer chains runs its first k passes dense: the interface is found before the first key tiles
+    //  are chosen, and the masks come from a pair that knows it. Otherwise k = 0)
+    const int spLo = fl90::SP_CXP ? fl90::spCxLoEnv() : 0;
     // (claude, density gate, AF3_FL_SP_GATE=<pct>, default 75 for 8-bit jobs of 577..768 tokens under AF3_FL_SP_8_600, else 0 = off: a job whose first selection keeps at least that share of the key tiles pays
     // more for the sparse kernel than it saves, so its passes from 2 on run dense. Eight trunk slots, copied behind pass 0 and read at pass 2.)
-    const int spGate = fl90::spGatePct(t.n, fp8TriHopper());
+    const int spGate = fl90::SP_CXP ? 0 : fl90::spGatePct(t.n, fp8TriHopper());     // (a complex under AF3_FL_SP_CX: no density gate, its first passes are dense already)
     bool spGateArmed = false, spGateDense = false;
     int spGateCheckPass = -1;
     bool spNeedResel = false;
@@ -1438,14 +1447,14 @@ static int foldMain(int argc, char** argv) {
         spHi = spPassesSet ? ((spPassesCfg < 0) ? lastPass : ((spPassesCfg >= 99) ? (lastPass + 1) : std::min(spPassesCfg, lastPass))) : spDefHi;
         const int spGatePass = (spGate > 0 && lastPass >= 3 && fl90::spProbeEnv() && fl90::spReuse()) ? 1 : 2;     // (AF3_FL_SP_PROBE)
         fl90::SP_PROBE_PASS = !wantTT && spGatePass == 1 && pass == 0;
-        const int spGateEff = (spGateCheckPass >= 0) ? spGateCheckPass : spGatePass;
+        const int spGateEff = (spGateCheckPass >= 0) ? spGateCheckPass : spGatePass + spLo;
         if (!wantTT && pass >= spGateEff && spGateArmed) {
           spGateArmed = false;
           const float kept = fl90::spGateKept(t.n);
           spGateDense = kept >= (float)spGate;
           if (getenv("AF3_FL_SP_TRACE") && atoi(getenv("AF3_FL_SP_TRACE"))) fprintf(stderr, "[FL_SP_GATE] n=%d first selection keeps %.1f pct -> %s\n", t.n, kept, spGateDense ? "dense" : "sparse");
         }
-        const bool wantSp = spEligible && !wantTK && !wantTT && !(pass >= spGateEff && spGateDense) && ((spPassesSet || spMode == 2) ? (spHi > 0 && pass < spHi)
+        const bool wantSp = spEligible && pass >= spLo && !wantTK && !wantTT && !(pass >= spGateEff && spGateDense) && ((spPassesSet || spMode == 2) ? (spHi > 0 && pass < spHi)
                                                                                    : ((hiEff > cr.first) ? wantC : (spHi > 0 && pass < spHi)));
         wantSpReuse = wantSp && fl90::spReuse();
         const uint32_t spSelMask = fl90::spSelEnv(fp8TriHopper(), t.n);

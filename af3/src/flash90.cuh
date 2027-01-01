@@ -79,8 +79,19 @@ inline int spDiagEnv() { static const int v = getenv("AF3_FL_SP_DIAG") ? atoi(ge
 inline int spOwnEnv() { static const int v = getenv("AF3_FL_SP_OWN") ? atoi(getenv("AF3_FL_SP_OWN")) : 3; return v; }
 // (fable: the narrow last key tile is optional in the 16-bit sparse consumers, default 1; 0 = rollback to forced tail; 2 = with ChatGPT's guard)
 inline int spTailEnv() { static const int v = getenv("AF3_FL_SP_TAIL") ? atoi(getenv("AF3_FL_SP_TAIL")) : 1; return v; }
-inline int spFloorEnv(bool is8, int n) { static const int v = getenv("AF3_FL_SP_FLOOR") ? atoi(getenv("AF3_FL_SP_FLOOR")) : -1; return v >= 0 ? v : (is8 && !sp8_600On(n) ? 65 : 70); }
-inline int spThrEnv(bool is8, int n) { static const int v = getenv("AF3_FL_SP_THR") ? atoi(getenv("AF3_FL_SP_THR")) : -1; return v >= 0 ? v : (is8 ? (sp8_600On(n) ? 75 : 95) : 60); }
+// (claude 2027-01-01, --spatt, 8-bit, AF3_FL_SP_CX, default 1; =0: the same masks for every job, as before) The masks are tuned on single chains. Contacts between molecules need more:
+//  1 = a job with two or more POLYMER chains (protein, DNA, RNA): milder masks without the block ramp, the last selection from two rows a group,
+//      the first AF3_FL_SP_CX_LO passes dense, and items whose row and query chains differ keep AF3_FL_SP_INTER_F pct of their mass (100: every key tile).
+//  2 = the same (opt-in, not validated as a default), and a job with one polymer chain and any ligand token takes the milder masks alone (no dense passes, no inter-chain floor).
+//  One polymer chain without a ligand: nothing changes.
+inline LF_TLS int SP_POLY_CHAINS = 0;       // asym ids that hold polymer tokens: protein, DNA or RNA (af3.cu, once a fold)
+inline LF_TLS bool SP_CX = false;           // this fold takes the milder masks (af3.cu, once a fold)
+inline LF_TLS bool SP_CXP = false;          // ... and the dense first passes and the inter-chain floor: two or more polymer chains
+inline int spCxEnv() { static const int v = getenv("AF3_FL_SP_CX") ? atoi(getenv("AF3_FL_SP_CX")) : 1; return v; }
+inline int spCxLoEnv() { static const int v = getenv("AF3_FL_SP_CX_LO") ? std::min(999, std::max(0, atoi(getenv("AF3_FL_SP_CX_LO")))) : 2; return v; }
+inline int spInterFloorEnv() { static const int v = getenv("AF3_FL_SP_INTER_F") ? std::min(100, std::max(0, atoi(getenv("AF3_FL_SP_INTER_F")))) : 90; return v; }
+inline int spFloorEnv(bool is8, int n) { static const int v = getenv("AF3_FL_SP_FLOOR") ? atoi(getenv("AF3_FL_SP_FLOOR")) : -1; return v >= 0 ? v : SP_CX ? 70 : (is8 && !sp8_600On(n) ? 65 : 70); }
+inline int spThrEnv(bool is8, int n) { static const int v = getenv("AF3_FL_SP_THR") ? atoi(getenv("AF3_FL_SP_THR")) : -1; return v >= 0 ? v : SP_CX ? 60 : (is8 ? (sp8_600On(n) ? 75 : 95) : 60); }
 inline int spPoolEnv() { static const int v = getenv("AF3_FL_SP_POOL") ? atoi(getenv("AF3_FL_SP_POOL")) : 50; return v; }
 inline float* spSmpDev() {
   static LF_TLS float* d = nullptr;
@@ -252,6 +263,7 @@ inline uint32_t* spBufDev() {
 //  every key for the rows and queries in it. No short chain: no bit, same masks)
 extern "C" __attribute__((weak)) void spSoftSetXcMasks(const uint32_t* crossMasks, int xcKeep);
 extern "C" __attribute__((weak)) void spSoftSetXcActive(int xcKeep);
+extern "C" __attribute__((weak)) void spSoftSetInterMasks(const uint32_t* m);
 inline int spXcEnv()       { static const int v = getenv("AF3_FL_SP_XC") ? atoi(getenv("AF3_FL_SP_XC")) : 2; return v; }
 inline int spShortEnv()    { static const int v = getenv("AF3_FL_SP_SHORT") ? atoi(getenv("AF3_FL_SP_SHORT")) : 128; return v; }
 inline int spShortLvlEnv() { static const int v = getenv("AF3_FL_SP_SHORT_LVL") ? atoi(getenv("AF3_FL_SP_SHORT_LVL")) : 2; return v; }
@@ -267,8 +279,8 @@ inline void spShortTiles(const int* asym, int n, bool is8 = false) {
   if (is8 && asym && n > 0 && n <= 2048)     // (0 = unknown or not counted: the covered rule stays off)
     SP_TWO_CHAINS = (int)std::set<int>(asym, asym+n).size();
   SP_SHORT_TILES = 0u;
-  uint32_t cross[32] = {};
-  const int xc = (is8 && spLate8Env() == 3 && n >= spLate8MinNEnv() && spXcEnv() > 0 && asym && n > 0 && n <= 2048) ? spXcEnv() : 0;
+  uint32_t cross[32] = {}, inter[32] = {};
+  const int xc = (is8 && spLate8Env() == 3 && n >= spLate8MinNEnv() && spXcEnv() > 0 && asym && n > 0 && n <= 2048) ? spXcEnv() : (is8 && SP_CXP && spInterFloorEnv() > 0 && asym && n > 0 && n <= 2048) ? 1 : 0;
   if (asym && n > 0 && n <= 2048) {
     if (spShortEnv() > 0) {
       std::map<int, int> len; for (int i = 0; i < n; ++i) ++len[asym[i]];
@@ -291,10 +303,18 @@ inline void spShortTiles(const int* asym, int n, bool is8 = false) {
           if (hasOther) m |= (1u << k);
         }
         cross[t] = m;
+        for (int k = 0; k < tiles; ++k) {
+          const int k0 = k * 64, k1 = (k0 + 64 < n) ? (k0 + 64) : n;
+          bool same = true;
+          for (int j = k0; j < k1 && same; ++j) same = asym[j] == asym[t0];
+          for (int i = t0; i < t1 && same; ++i) same = asym[i] == asym[t0];
+          if (!same) inter[t] |= 1u << k;
+        }
       }
     }
   }
   if (spSoftSetXcMasks) spSoftSetXcMasks(cross, xc);
+  if (spSoftSetInterMasks) spSoftSetInterMasks(inter);
   if (spSoftSetXcActive) spSoftSetXcActive(0);
 }
 // Block-adaptive & Reverse-2D (b,r) dynamic TriAttn sparsity for 16-bit Pairformer trunk slots 0..95 (default 3; requires --spatt; rollback AF3_FL_SP_LATE16=0;
@@ -320,7 +340,7 @@ inline int spLate16MinNEnv() { static const int v = getenv("AF3_FL_SP_LATE16_MIN
 inline int spLate16P0Env()   { static const int v = getenv("AF3_FL_SP_LATE16_P0")   ? atoi(getenv("AF3_FL_SP_LATE16_P0"))   : 1;   return v; }
 inline int spLate16Nr2Env()  { static const int v = getenv("AF3_FL_SP_LATE16_NR2")  ? atoi(getenv("AF3_FL_SP_LATE16_NR2"))  : 1;   return v; }
 // (#1825, SanggeunParrk) Reverse-2D (b,r) dynamic TriAttn sparsity + soft cross-chain boost for 8-bit Pairformer trunk slots 0..95 (default LATE8=3, XC=2; rollback AF3_FL_SP_LATE8=0 / AF3_FL_SP_XC=0; requires --spatt)
-inline int spLate8Env()      { static const int v = getenv("AF3_FL_SP_LATE8")       ? atoi(getenv("AF3_FL_SP_LATE8"))       : 3;   return v; }
+inline int spLate8Env()      { static const int v = getenv("AF3_FL_SP_LATE8") ? atoi(getenv("AF3_FL_SP_LATE8")) : -1; return v >= 0 ? v : SP_CX ? 0 : 3; }
 inline int spLate8S0Env()    { static const int v = getenv("AF3_FL_SP_LATE8_S0")    ? atoi(getenv("AF3_FL_SP_LATE8_S0"))    : 8;   return v; }
 inline int spLate8S1Env()    { static const int v = getenv("AF3_FL_SP_LATE8_S1")    ? atoi(getenv("AF3_FL_SP_LATE8_S1"))    : 40;  return v; }
 inline int spLate8CapEnv()   { static const int v = getenv("AF3_FL_SP_LATE8_CAP")   ? atoi(getenv("AF3_FL_SP_LATE8_CAP"))   : 48;  return v; }
@@ -355,12 +375,12 @@ inline LF_TLS int SP_REM_SEL = 0;     // selection passes left in this trunk, th
 inline int spNrLastEnv(bool is8) {
   static const int set = getenv("AF3_FL_SP_NR_LAST") != nullptr;
   static const int ev  = set ? atoi(getenv("AF3_FL_SP_NR_LAST")) : 0;
-  return set ? ev : (is8 ? 0 : 2);
+  return set ? ev : (is8 && !SP_CX ? 0 : 2);
 }
 inline int spThrLastEnv(bool is8) {
   static const int set = getenv("AF3_FL_SP_THR_LAST") != nullptr;
   static const int ev  = set ? atoi(getenv("AF3_FL_SP_THR_LAST")) : 0;
-  return set ? ev : (is8 ? 0 : 90);
+  return set ? ev : (SP_CX ? 60 : is8 ? 0 : 90);
 }
 inline int spStagEnv()    { static const int v = getenv("AF3_FL_SP_STAG") ? atoi(getenv("AF3_FL_SP_STAG")) : 1; return v; }
 // (a slot belongs to a block and a direction, not to a running count: a block held in its safe form is dense in some passes only)
@@ -3860,7 +3880,8 @@ inline void launchSpSel(const Params& pIn, const void* qPtr, const void* kPtr, i
     const float qkSc = (float)spQkScalePctEnv() * 0.01f;
     if (spSoftEnv()) {
       const int spXcUse = (is8 && spLate8Env() == 3 && pIn.n >= spLate8MinNEnv() && !isConfSlot && spXcEnv() > 0) ? spXcEnv() : 0;
-      if (spSoftSetXcActive) spSoftSetXcActive(spXcUse);
+      const int spXcArg = spXcUse | ((is8 && SP_CXP && !isConfSlot && GATE_OUT.spKey < SP_CONF_SLOT_BASE) ? spInterFloorEnv() << 8 : 0);
+      if (spSoftSetXcActive) spSoftSetXcActive(spXcArg);
       int wgDiag = psSel.tailHB, wgMin = psSel.tailHA, wgThr = spThrUse, wgFloor = spFloorUse;
       if (is8 && spReuse() && SPARSE_SELECT_PASS && SP_SLOT == GATE_OUT.spKey)
         sprint::select(SP_SLOT, wgDiag, wgMin, wgThr, wgFloor);
