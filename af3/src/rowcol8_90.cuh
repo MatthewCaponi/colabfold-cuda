@@ -2827,7 +2827,16 @@ struct LayGT3TinB8 {
   static_assert(SMEM <= 232448, "LayGT3TinB8 SMEM");
 };
 
-template <bool I8, bool EDGE, bool GENIE, bool KDA_OPT = false>
+#if RC8_SM90
+// The fast dimension contains four consecutive 32-byte positions of one head.
+__device__ __forceinline__ void orbitLoad128(uint32_t dst, const CUtensorMap* m, uint64_t* bar,
+                                             int q, int row, uint64_t pol) {
+  asm volatile("cp.async.bulk.tensor.4d.shared::cluster.global.tile.mbarrier::complete_tx::bytes.L2::cache_hint [%0], [%1, {%3, %4, %5, %3}], [%2], %6;\n"
+               :: "r"(dst),"l"(m),"r"(su(bar)),"r"(0),"r"(q >> 2),"r"(row),"l"(pol):"memory");
+}
+#endif
+
+template <bool I8, bool EDGE, bool GENIE, bool KDA_OPT = false, int PK = 0>
 __global__ void __launch_bounds__(512, 1) goutTrans3TinE8KBoth(const __grid_constant__ ParamsGT3TinB8 p) {
 #if RC8_SM90
   using L = LayGT3TinB8;
@@ -2843,6 +2852,11 @@ __global__ void __launch_bounds__(512, 1) goutTrans3TinE8KBoth(const __grid_cons
   uint64_t *xFull = bars, *pFull = bars + L::NCWG, *pEmpty = pFull + 1;
   uint64_t *wFull = pEmpty + 1, *wEmpty = wFull + L::NSLOT, *wRes = wEmpty + L::NSLOT;
   uint64_t *readyW2 = wRes + 1;
+  // Layout 1 is the row-only fallback if the planner did not select the column.
+  static_assert(PK == 0 || ((PK == 1 || PK == 11) && I8 && !EDGE && KDA_OPT && !GENIE));
+  constexpr bool splitX = PK == 11;
+  static_assert(L::F_O % 8 == 0 && L::NCWG * sizeof(uint64_t) <= 2 * C * sizeof(float));
+  uint64_t* colReady = reinterpret_cast<uint64_t*>(smem + L::F_O);
 
   const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
   const int wg = __shfl_sync(~0u, tid >> 7, 0);
@@ -2875,6 +2889,8 @@ __global__ void __launch_bounds__(512, 1) goutTrans3TinE8KBoth(const __grid_cons
   }
   if (tid == 0) {
     for (int c = 0; c < L::NCWG; ++c) barInit(xFull + c, 1);
+    if constexpr (splitX)
+      for (int c = 0; c < L::NCWG; ++c) barInit(colReady + c, 1);
     barInit(pFull, 1); barInit(pEmpty, 4 * L::NCWG);
     for (int s = 0; s < L::NSLOT; ++s) { barInit(wFull + s, 1); barInit(wEmpty + s, 4 * L::NCWG); }
     barInit(wRes, 1); barInit(readyW2, 1);
@@ -2992,7 +3008,12 @@ __global__ void __launch_bounds__(512, 1) goutTrans3TinE8KBoth(const __grid_cons
       if (it > 0) asm volatile("cp.async.bulk.wait_group.read 0;\n" ::: "memory");
       bool ie; int arL = 0, b0L = 0;
       tileOf(tIdx, ie, arL, b0L);
-      barExpect(xFull + cw, 16384);
+      // The row gate need not wait on the column transfer.
+      barExpect(xFull + cw, splitX ? 8192 : 16384);
+      if constexpr (splitX) {
+        orbitLoad128(uXw + 8192u, &p.m2, xFull + cw, b0L, arL, xPol);
+        barExpect(colReady + cw, 8192);
+      }
       bool done = false;
       if constexpr (EDGE) {
         if (ie) {
@@ -3006,8 +3027,13 @@ __global__ void __launch_bounds__(512, 1) goutTrans3TinE8KBoth(const __grid_cons
         }
       }
       if (!done) {
-        tma3Hint(uXw,         &p.mx, xFull + cw, 0, arL, b0L, xPol);
-        tma3Hint(uXw + 8192u, &p.m2, xFull + cw, 0, b0L, arL, xPol);
+        if constexpr (splitX) {
+          orbitLoad128(uXw, &p.mx, colReady + cw, b0L, arL, xPol);
+        } else {
+          tma3Hint(uXw, &p.mx, xFull + cw, 0, arL, b0L, xPol);
+          if constexpr (PK == 1) orbitLoad128(uXw + 8192u, &p.m2, xFull + cw, b0L, arL, xPol);
+          else tma3Hint(uXw + 8192u, &p.m2, xFull + cw, 0, b0L, arL, xPol);
+        }
       }
     }
 
@@ -3039,7 +3065,7 @@ __global__ void __launch_bounds__(512, 1) goutTrans3TinE8KBoth(const __grid_cons
         uint32_t go8Row[4][4];
         const uint32_t rowE8 = (uint32_t)(16 * wiw + (ln & 15));
         const uint32_t rswE8 = rowE8 & 7u, hiE8 = (uint32_t)(ln >> 4);
-        auto runGate = [&](const uint32_t (&srcAcc)[32], uint32_t (&dstGo)[4][4], uint32_t rbE8, float e8hgV, float e8ioV) __attribute__((always_inline)) {
+        auto runGate = [&](const uint32_t (&srcAcc)[32], uint32_t (&dstGo)[4][4], uint32_t rbE8, float e8hgV, float e8ioV, bool packed) __attribute__((always_inline)) {
           const __half2 e8hgH2 = __float2half2_rn((4.f / AF3_GT3_GSC) * e8hgV);
           const uint32_t e8hgU = *reinterpret_cast<const uint32_t*>(&e8hgH2);
           const __half2 qH2 = __float2half2_rn(fminf(0.25f, 32.f * e8ioV));
@@ -3064,9 +3090,13 @@ __global__ void __launch_bounds__(512, 1) goutTrans3TinE8KBoth(const __grid_cons
           for (int k = 0; k < 4; ++k) {
             uint32_t e0a, e1a, e0b, e1b;
             const uint32_t ch = (uint32_t)(2 * k) + hiE8;
+            const uint32_t sub = (rowE8 & 3u) * 2u + hiE8, group = rowE8 >> 2;
+            const uint32_t addr = packed
+                ? rbE8 + k * 2048u + group * 128u + ((sub ^ (group & 7u)) << 4)
+                : rbE8 + rowE8 * 128u + ((ch ^ rswE8) << 4);
             asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
                          : "=r"(e0a), "=r"(e1a), "=r"(e0b), "=r"(e1b)
-                         : "r"(rbE8 + ((ch ^ rswE8) << 4)) : "memory");
+                         : "r"(addr) : "memory");
             dstGo[k][0] = gatePair(e0a, 4 * k,     0);
             dstGo[k][1] = gatePair(e1a, 4 * k,     1);
             dstGo[k][2] = gatePair(e0b, 4 * k + 2, 0);
@@ -3084,7 +3114,7 @@ __global__ void __launch_bounds__(512, 1) goutTrans3TinE8KBoth(const __grid_cons
         barWait(xFull + cw, it & 1);
         wgWait1(); fenceR32(accH);
         __syncwarp(); if (ln == 0) barArrive(wEmpty + 0);
-        runGate(accH, go8Row, (uXw + 8192u) + rowE8 * 128u, p.e8hgRow, p.e8ioRow);
+        runGate(accH, go8Row, uXw + 8192u, p.e8hgRow, p.e8ioRow, PK != 0);
 #pragma unroll
         for (int e = 0; e < 4; ++e) fenceR4(go8Row[e]);
         wgWait0(); fenceR32(accBH);
@@ -3095,7 +3125,8 @@ __global__ void __launch_bounds__(512, 1) goutTrans3TinE8KBoth(const __grid_cons
           const uint64_t dw = desc128(su(smem + L::WR_O) + 16384u);
           chainE8_128h_kda<0>(accH, go8Row, (uint32_t)dw, (uint32_t)(dw >> 32));
         }
-        runGate(accBH, go8, uXw + rowE8 * 128u, p.e8hgCol, p.e8ioCol);
+        if constexpr (splitX) barWait(colReady + cw, it & 1);
+        runGate(accBH, go8, uXw, p.e8hgCol, p.e8ioCol, splitX);
 #pragma unroll
         for (int e = 0; e < 4; ++e) fenceR4(go8[e]);
         wgWait0(); fenceR32(accH);
@@ -4597,12 +4628,23 @@ RC8_LINK void launch_goutTrans3K8Both(const ParamsGT3B8& p, bool edge, int sms, 
   }
 }
 
-RC8_LINK void launch_goutTrans3TinE8KBoth(const ParamsGT3TinB8& p, bool useI8, bool edge, int sms, cudaStream_t stream, bool pdl) {
+RC8_LINK void launch_goutTrans3TinE8KBoth(const ParamsGT3TinB8& p, bool useI8, bool edge, int sms, cudaStream_t stream, bool pdl, int layout) {
   // AF3_RC8_GTT_OPT: 1 (default) = #1817 KDA 4-group pipeline for p.n >= 640, 2 = #1817 all lengths, 3 = #1763 Opt, 0 = stock.
   static const int gttOpt = getenv("AF3_RC8_GTT_OPT") ? atoi(getenv("AF3_RC8_GTT_OPT")) : 1;
   const int mode = p.multSqrt ? 0 : ((gttOpt == 3) ? 1 : (((gttOpt == 2) || (gttOpt == 1 && p.n >= 640)) ? 2 : 0));
   const unsigned grid = (unsigned)(p.pairs < sms ? p.pairs : sms);
   constexpr size_t SM = (size_t)detail::LayGT3TinB8::SMEM;
+  if (layout) {
+    if (!useI8 || edge || mode != 2 || (layout != 1 && layout != 11)) std::abort();
+    auto packed = [&](auto tag) {
+      constexpr int K = decltype(tag)::value;
+      static LF_TLS uint64_t attrMask = 0;
+      detail::ensureSmemAttr(attrMask, detail::goutTrans3TinE8KBoth<true, false, false, true, K>, SM);
+      detail::launchPdl(detail::goutTrans3TinE8KBoth<true, false, false, true, K>, grid, 512u, SM, p, stream, pdl);
+    };
+    if (layout == 11) return packed(std::integral_constant<int, 11>{});
+    return packed(std::integral_constant<int, 1>{});
+  }
   auto go = [&](auto iTag, auto eTag, auto mTag) {
     constexpr bool I = decltype(iTag)::value, E = decltype(eTag)::value;
     constexpr int M = decltype(mTag)::value;
@@ -4630,7 +4672,7 @@ RC8_LINK void launch_goutTrans3TinE8KBoth(const ParamsGT3TinB8& p, bool useI8, b
 #else
 void launch_ginColOnly90K8(const ParamsGC8& p, bool useLm, int sms, cudaStream_t stream, bool pdl);
 void launch_goutTrans3K8Both(const ParamsGT3B8& p, bool edge, int sms, cudaStream_t stream, bool pdl);
-void launch_goutTrans3TinE8KBoth(const ParamsGT3TinB8& p, bool useI8, bool edge, int sms, cudaStream_t stream, bool pdl);
+void launch_goutTrans3TinE8KBoth(const ParamsGT3TinB8& p, bool useI8, bool edge, int sms, cudaStream_t stream, bool pdl, int layout);
 #endif
 
 } // namespace rowcol8_90

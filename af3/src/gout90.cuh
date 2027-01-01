@@ -5245,7 +5245,8 @@ inline bool runGateTrans(const half* gathered, const half* Wout, const float* ob
                 pt.eps = q.eps; pt.inv1 = q.inv1; pt.inv2 = q.inv2;
                 pt.e8hgCol = e8hgC; pt.e8ioCol = q.e8io; pt.e8hgRow = e8hgR; pt.e8ioRow = e8ioR; pt.prePair = q.prePair != 0;
                 const bool useI8 = pt.i8A != nullptr && pt.i8B != nullptr;
-                rowcol8_90::launch_goutTrans3TinE8KBoth(pt, useI8, true, sms, STREAM, pdl);
+                if (fl90::orbitPair.written) std::abort();
+                rowcol8_90::launch_goutTrans3TinE8KBoth(pt, useI8, true, sms, STREAM, pdl, 0);
                 FUSE_TIN8.done = true; FUSE_TIN8.i8Ran = useI8; FUSE_TIN8.i8Able = true; FUSE_TIN8.lnhDone = pt.lnhW != nullptr;
               } else {
                 rowcol8_90::ParamsGT3B8 pb{};
@@ -5259,6 +5260,7 @@ inline bool runGateTrans(const half* gathered, const half* Wout, const float* ob
                 pb.bodyTiles = q.bodyTiles; pb.er = q.er; pb.esub = q.esub;
                 pb.eps = q.eps; pb.inv1 = q.inv1; pb.inv2 = q.inv2;
                 pb.e8hgCol = e8hgC; pb.e8ioCol = q.e8io; pb.e8hgRow = e8hgR; pb.e8ioRow = e8ioR; pb.prePair = q.prePair != 0;
+                if (fl90::orbitPair.written) std::abort();
                 rowcol8_90::launch_goutTrans3K8Both(pb, true, sms, STREAM, pdl);
               }
               ROWCOL = {};
@@ -5523,7 +5525,17 @@ inline bool runGateTrans(const half* gathered, const half* Wout, const float* ob
                 pt.eps = q.eps; pt.inv1 = q.inv1; pt.inv2 = q.inv2;
                 pt.e8hgCol = e8hgC; pt.e8ioCol = q.e8io; pt.e8hgRow = e8hgR; pt.e8ioRow = e8ioR; pt.prePair = q.prePair != 0;
                 const bool useI8 = pt.i8A != nullptr && pt.i8B != nullptr;
-                rowcol8_90::launch_goutTrans3TinE8KBoth(pt, useI8, false, sms, STREAM, pdl);
+                const int layout = fl90::orbitJoin(n);
+                if (layout) {
+                  if (pt.a0 != 0 || !useI8 || pt.multSqrt) std::abort();
+                  auto wide = [N = (uint64_t)n](const void* ptr) {
+                    return tc5a::map4(CU_TENSOR_MAP_DATA_TYPE_UINT8, ptr, {128,N/4,N,4},
+                                      {128,32*N,32*N*N}, {128,16,1,4}, CU_TENSOR_MAP_SWIZZLE_128B);
+                  };
+                  pt.m2 = wide(ROWCOL.rowO);
+                  if (layout == 11) pt.mx = wide(gathered);
+                }
+                rowcol8_90::launch_goutTrans3TinE8KBoth(pt, useI8, false, sms, STREAM, pdl, layout);
                 FUSE_TIN8.done = true; FUSE_TIN8.i8Ran = useI8; FUSE_TIN8.i8Able = true; FUSE_TIN8.lnhDone = pt.lnhW != nullptr;
               } else {
                 rowcol8_90::ParamsGT3B8 pb{};
@@ -5535,6 +5547,7 @@ inline bool runGateTrans(const half* gathered, const half* Wout, const float* ob
                 pb.n = q.n; pb.a0 = q.a0; pb.tilesRow = q.tilesRow; pb.tiles = q.tiles; pb.pairs = q.pairs; pb.narrow = q.narrow;
                 pb.eps = q.eps; pb.inv1 = q.inv1; pb.inv2 = q.inv2;
                 pb.e8hgCol = e8hgC; pb.e8ioCol = q.e8io; pb.e8hgRow = e8hgR; pb.e8ioRow = e8ioR; pb.prePair = q.prePair != 0;
+                if (fl90::orbitPair.written) std::abort();
                 rowcol8_90::launch_goutTrans3K8Both(pb, false, sms, STREAM, pdl);
               }
               ROWCOL = {};

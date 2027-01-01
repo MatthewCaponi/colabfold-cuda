@@ -846,8 +846,12 @@ __global__ void __launch_bounds__(640, 1) streamRows8_4x3K(const __grid_constant
   }
 #endif
 }
-template <int LAST, bool ROW_HEADS, int EXPF, bool SPLIT, bool PV8, bool V8T, bool BT, int QSL, bool PV8_E5>
+template <int LAST, bool ROW_HEADS, int EXPF, bool SPLIT, bool PV8, bool V8T, bool BT, int QSL, bool PV8_E5, int ORBIT_STORE>
 __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant__ Params p) {
+  static_assert(ORBIT_STORE == 0 ||
+      (ROW_HEADS && PV8 && V8T && PV8_E5 && QSL == 2 && ORBIT_STORE == (BT ? 5 : 1) &&
+       ((LAST == 48 && EXPF == 324 && SPLIT) || (LAST == 48 && EXPF == 328 && !SPLIT) ||
+        (LAST == 64 && EXPF == 326 && !SPLIT))));
   constexpr int EXP_FMA = EXPF % 100; constexpr bool FZ = EXPF >= 100;   // (#756: see flFrozen16 / flFrozen8)
 #if LF_FL_SP_DYN
   // (#1907, ANaka: 5xx = 2xx taking its items by atomic ticket. An instance of its own, so the 2xx and 3xx instances keep the stock text.)
@@ -1533,8 +1537,18 @@ __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant
           if (live && i < n) {
             const uint2 out8 = (tig & 1) ? make_uint2(S, K) : make_uint2(K, S);
             const int off8 = ((tig & 1) * 2 + (tig >> 1)) * 8;
-            *reinterpret_cast<uint2*>(reinterpret_cast<uint8_t*>(p.out) + (size_t)(rowW + rr) * p.outRowStride
+            if constexpr (ORBIT_STORE == 1) {
+              // Contiguous positions in each head plane.
+              *reinterpret_cast<uint2*>(reinterpret_cast<uint8_t*>(p.out)
+                  + (((size_t)h*n+(rowW+rr))*n+i)*32+off8) = out8;
+            } else if constexpr (ORBIT_STORE == 5) {
+              // Transpose the two spatial indices, retaining head planes.
+              *reinterpret_cast<uint2*>(reinterpret_cast<uint8_t*>(p.out)
+                  + (((unsigned)h*n+i)*n+rowW+rr)*32+off8) = out8;
+            } else {
+              *reinterpret_cast<uint2*>(reinterpret_cast<uint8_t*>(p.out) + (size_t)(rowW + rr) * p.outRowStride
                                       + (size_t)i * p.outPosStride + h * D + off8) = out8;
+            }
             bad |= expCarry2(acc.sideSum(r, side));
             if constexpr (EF == 24) if (ovfBad & (side ? 0x80000000u : 0x00008000u)) bad |= 0x80008000u;
           }
@@ -2116,7 +2130,18 @@ __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant
         runStep4BS(tiles - 1, tiles, std::false_type{}, WL, std::true_type{}, std::false_type{}, WL, std::true_type{}); ++u;
       }
       const int qw = P8 ? (int)(outRowQPack & 0xffffu) : (q0 + wg * BQ);
-      if constexpr (LF_FL8_LEAN) {
+      if constexpr (LF_FL8_LEAN && ORBIT_STORE != 0) {
+        // Preserve C398's single predicated store, including P8's paired row.
+        // Side 1 sits eight positions beyond side 0 on the query axis.
+        const int q = qw + warp * 16 + g;
+        const int qSafe = q < n ? q : 0;
+        const int off8 = ((tig & 1) * 2 + (tig >> 1)) * 8;
+        const size_t row = rowW < p.rows ? rowW : 0;
+        oRs = ORBIT_STORE == 1 ? (size_t)n * 32 : 32;
+        const size_t qStride = ORBIT_STORE == 1 ? 32 : (size_t)n * 32;
+        oPs8 = 8 * qStride;
+        oB8 = reinterpret_cast<uint8_t*>(p.out) + (size_t)h * n * n * 32 + row * oRs + qSafe * qStride + off8;
+      } else if constexpr (LF_FL8_LEAN) {
         oRs = p.outRowStride; oPs8 = (size_t)8 * p.outPosStride;
         oB8 = reinterpret_cast<uint8_t*>(p.out) + (size_t)rowW * p.outRowStride + (size_t)(qw + warp * 16 + g) * p.outPosStride
               + h * D + ((tig & 1) * 2 + (tig >> 1)) * 8;

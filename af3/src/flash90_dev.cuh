@@ -1411,7 +1411,7 @@ __global__ void __launch_bounds__(640, 1) streamRows8_4x3K(const __grid_constant
 #endif
 // (claude, ChatGPT #154) 8-bit 4 rows x 4 query tiles: streamRows8_4x3K with a fourth tile, NST=3 (56 KiB stages)
 template <bool V> struct HintTag { static constexpr bool value = V; };
-template <int LAST, bool ROW_HEADS, int EXPF = 16, bool SPLIT = false, bool PV8 = false, bool V8T = false, bool BT = false, int QSL = 1, bool PV8_E5 = false>
+template <int LAST, bool ROW_HEADS, int EXPF = 16, bool SPLIT = false, bool PV8 = false, bool V8T = false, bool BT = false, int QSL = 1, bool PV8_E5 = false, int ORBIT_STORE = 0>
 __global__ void __launch_bounds__(640, 1) streamRows8_4x4K(const __grid_constant__ Params p);
 template <int LAST, int EXPF, bool SPLIT>
 __global__ void __launch_bounds__(64) itemTable8K(const __grid_constant__ Params p, uint32_t* table);

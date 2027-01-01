@@ -2195,6 +2195,38 @@ template <int LAST, bool RHV, int EXPF, bool SPLIT, bool BTV> inline Fns fns() {
   if constexpr (RHV) { f.list = streamRows8_4x4K<LAST, true, EXPF + 100, SPLIT, true, true, BTV, 2, true>; f.tab = itemTable8K<LAST, EXPF, SPLIT>; f.plan = itemPlan8K<LAST, EXPF>; }
   return f;
 }
+// The stock planner chooses the launch first. Only the output address
+// calculation differs in the alternate kernel. The caller separately grants
+// each axis and records the layout actually dispatched for its consumer.
+template <int Last, int Exp, bool Split, bool Column, int Store>
+inline Kern orbitMatchReader(Kern stock, size_t smem) {
+  if (stock != streamRows8_4x4K<Last, true, Exp, Split, true, true, Column, 2, true>) return nullptr;
+  Kern packed = streamRows8_4x4K<Last, true, Exp, Split, true, true, Column, 2, true, Store>;
+  static LF_TLS bool ready = false;
+  if (!ready) {
+    CK(cudaFuncSetAttribute(packed, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
+    ready = true;
+  }
+  return packed;
+}
+inline Kern orbitPackedReader(const Params& p, Kern stock, int grid, size_t smem, int layout, bool col) {
+  if (grid != 132 || !p.out || !p.out8 || !p.noGate || !p.qBias || p.nk || p.heads != 4 ||
+      p.rows != p.n || p.outRowStride != (size_t)p.n * 128 || p.outPosStride != 128 ||
+      p.biasT != col || SP_SLOT < 0 || SP_SLOT != GATE_OUT.spKey || (SP_SLOT & 1) != int(col)) return nullptr;
+  if (p.n == 1000 && layout == 11) {
+    return col ? orbitMatchReader<48, 324, true, true, 5>(stock, smem)
+               : orbitMatchReader<48, 324, true, false, 1>(stock, smem);
+  }
+  if (p.n == 1200 && layout == 11) {
+    return col ? orbitMatchReader<48, 328, false, true, 5>(stock, smem)
+               : orbitMatchReader<48, 328, false, false, 1>(stock, smem);
+  }
+  if (p.n == 1400 && layout == 11) {
+    return col ? orbitMatchReader<64, 326, false, true, 5>(stock, smem)
+               : orbitMatchReader<64, 326, false, false, 1>(stock, smem);
+  }
+  return nullptr;
+}
 struct Key {   // everything the item map reads
   TabFn tab; int n, rows, heads, items, grid, tailP, tailE, tailHA, tailHB, tailTotS, tailG0, fullWaves, rotMode, qOrd, nk; uint32_t invG, invQ, invF, invS, invH, invRg;
   bool operator==(const Key& o) const {
@@ -3174,12 +3206,21 @@ inline void streamRows8_4x4(const Params& p, int sms, bool useRh, int mode) {
         if (SPARSE_SELECT_PASS) splist::record(ps, sl, grid);
         else if (splist::Kern lk = splist::choose(ps, sl, grid)) {
           splist::orbit::confirm(SP_SLOT);
-          static LF_TLS bool lkReady = false;
-          if (!lkReady) { CK(cudaFuncSetAttribute(lk, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)(smem1 + QS2_MORE + 512))); lkReady = true; }
+          const int layout = fl90::orbitLayout(ps.n);
+          const auto packed = layout && splist::orbit::ready(SP_SLOT, ps.n) &&
+              splist::orbit::ready(SP_SLOT ^ 1, ps.n) ? splist::orbitPackedReader(
+              ps, lk, grid, smem1 + QS2_MORE + 512, layout, fl90::orbitIsColumn()) : nullptr;
+          if (packed) {
+            lk = packed;
+          } else {
+            static LF_TLS bool lkReady = false;
+            if (!lkReady) { CK(cudaFuncSetAttribute(lk, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)(smem1 + QS2_MORE + 512))); lkReady = true; }
+          }
 #if LF_FL_SP_DYN
           ++SP_LIST_HITS;
 #endif
           trunkPdlLaunchMask<3>(trunkPdlMask(true, ps.n), lk, dim3((unsigned)grid), dim3(640), smem1 + QS2_MORE + 512, ps);
+          if (packed) fl90::orbitMark(layout);
           return;
         }
       }
