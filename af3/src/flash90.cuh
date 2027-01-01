@@ -2195,6 +2195,23 @@ template <int LAST, bool RHV, int EXPF, bool SPLIT, bool BTV> inline Fns fns() {
   if constexpr (RHV) { f.list = streamRows8_4x4K<LAST, true, EXPF + 100, SPLIT, true, true, BTV, 2, true>; f.tab = itemTable8K<LAST, EXPF, SPLIT>; f.plan = itemPlan8K<LAST, EXPF>; }
   return f;
 }
+// HalfW2 walks the opposite axis from Tin. Transpose the row writer and
+// preserve the column writer's spatial order inside each head plane.
+template <bool Column>
+inline Kern orbitHalfW2Reader(const Params& p, Kern stock, int grid, size_t smem) {
+  if (p.n != 600 || grid != 132 || !p.out || !p.out8 || !p.noGate || !p.qBias || p.nk ||
+      p.heads != 4 || p.rows != p.n || p.outRowStride != (size_t)p.n * 128 || p.outPosStride != 128 ||
+      p.biasT != Column || SP_SLOT < 0 || SP_SLOT != GATE_OUT.spKey || (SP_SLOT & 1) != int(Column) ||
+      stock != streamRows8_4x4K<32, true, 326, false, true, true, Column, 2, true>) return nullptr;
+  constexpr int store = Column ? 1 : 5;
+  Kern packed = streamRows8_4x4K<32, true, 326, false, true, true, Column, 2, true, store>;
+  static LF_TLS bool ready = false;
+  if (!ready) {
+    CK(cudaFuncSetAttribute(packed, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
+    ready = true;
+  }
+  return packed;
+}
 struct Key {   // everything the item map reads
   TabFn tab; int n, rows, heads, items, grid, tailP, tailE, tailHA, tailHB, tailTotS, tailG0, fullWaves, rotMode, qOrd, nk; uint32_t invG, invQ, invF, invS, invH, invRg;
   bool operator==(const Key& o) const {
@@ -3174,12 +3191,26 @@ inline void streamRows8_4x4(const Params& p, int sms, bool useRh, int mode) {
         if (SPARSE_SELECT_PASS) splist::record(ps, sl, grid);
         else if (splist::Kern lk = splist::choose(ps, sl, grid)) {
           splist::orbit::confirm(SP_SLOT);
-          static LF_TLS bool lkReady = false;
-          if (!lkReady) { CK(cudaFuncSetAttribute(lk, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)(smem1 + QS2_MORE + 512))); lkReady = true; }
+          splist::Kern packed = nullptr;
+          if constexpr (LAST == 32) {
+            if (fl90::orbitLayout(ps.n) == 11 && splist::orbit::ready(SP_SLOT, ps.n) &&
+                splist::orbit::ready(SP_SLOT ^ 1, ps.n)) {
+              const size_t bytes = smem1 + QS2_MORE + 512;
+              packed = fl90::orbitIsColumn() ? splist::orbitHalfW2Reader<true>(ps, lk, grid, bytes)
+                                             : splist::orbitHalfW2Reader<false>(ps, lk, grid, bytes);
+            }
+          }
+          if (packed) {
+            lk = packed;
+          } else {
+            static LF_TLS bool lkReady = false;
+            if (!lkReady) { CK(cudaFuncSetAttribute(lk, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)(smem1 + QS2_MORE + 512))); lkReady = true; }
+          }
 #if LF_FL_SP_DYN
           ++SP_LIST_HITS;
 #endif
           trunkPdlLaunchMask<3>(trunkPdlMask(true, ps.n), lk, dim3((unsigned)grid), dim3(640), smem1 + QS2_MORE + 512, ps);
+          if (packed) fl90::orbitMark(11);
           return;
         }
       }

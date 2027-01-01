@@ -538,6 +538,49 @@ inline bool biasTEnv() { static const bool v = !(getenv("AF3_BIAST") && !atoi(ge
 
 // Hopper LM64 (1-tile BK=64 32-token landmark-background sparse TriAttn) shared state & fused producer emitters.
 inline LF_TLS bool SPARSE_PASS = false;
+
+// Scope the physical layout to one row/column pair. The row must successfully
+// dispatch before the column can switch. A column miss keeps its normal map.
+// No new GPU buffers or graph nodes. All decisions are made at capture.
+struct OrbitPair {
+  int n=0, requested=0, written=0;
+  bool column=false, consumed=false;
+};
+inline LF_TLS OrbitPair orbitPair;
+inline int orbitMode(int n) {
+  static const bool on = getenv("AF3_ORBIT_LAYOUT") && atoi(getenv("AF3_ORBIT_LAYOUT")) == 1 &&
+      !getenv("AF3_GT_TIN_EDGE") && !getenv("AF3_GT_TIN") &&
+      !getenv("AF3_RC8_GT_OPT") && !getenv("AF3_RC8_GT_PRIV") &&
+      !getenv("AF3_GT3") && !getenv("AF3_GT3_ALWAYS") && !getenv("AF3_GT_EDGE_UNF") &&
+      !getenv("AF3_GT_E32") && !getenv("AF3_GOUT_TRANS_EDGE");
+  if (!on) return 0;
+  return n == 600 ? 11 : 0;
+}
+inline int orbitLayout(int n) {
+  return orbitPair.n == n && (!orbitPair.column || orbitPair.written == 1) ? orbitPair.requested : 0;
+}
+inline bool orbitIsColumn() { return orbitPair.column; }
+inline void orbitMark(int code) {
+  const int bits = code & (orbitPair.column ? ~1 : 1);
+  if (!bits || code != orbitPair.requested || (bits & orbitPair.written)) {
+    fprintf(stderr, "ORBIT layout: inconsistent reader dispatch\n");
+    lfExit(1);
+  }
+  orbitPair.written |= bits;
+}
+inline int orbitJoin(int n) {
+  if (!orbitPair.written) return 0;
+  if (orbitPair.n != n || !orbitPair.column || orbitPair.consumed ||
+      (orbitPair.written != 1 && orbitPair.written != 11)) {
+    fprintf(stderr, "ORBIT layout: inconsistent join dispatch\n");
+    lfExit(1);
+  }
+  orbitPair.consumed=true;
+  static const bool audit = getenv("AF3_LAYOUT_AUDIT") && atoi(getenv("AF3_LAYOUT_AUDIT")) != 0;
+  if (audit) fprintf(stderr,"orbit-layout n=%d requested=%d actual=%d\n",n,orbitPair.requested,orbitPair.written);
+  return orbitPair.written;
+}
+
 inline bool blk32kPadPass() { return SPARSE_PASS; }
 inline bool qPackedPadPass() { return !SPARSE_PASS; }
 inline LF_TLS unsigned SPARSE_CALLS = 0;

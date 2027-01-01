@@ -3141,6 +3141,7 @@ void pairUpdates(float* pair, const float* mask, int n, int C, const std::string
         gout90::FUSE_GIN.qs = 1.f / sqrtf((float)D) * LOG2E;
         // (fable #1237 K2 + gemini K1, AF3_ROWCOL1=1 16a2 / AF3_ROWCOL8=1 8a2, default off: row and column attention from one copy of the pair - gout90::ROWCOL.)
         gout90::ROWCOL = {};
+        fl90::orbitPair = {};
         static const bool rcK2Only = getenv("AF3_ROWCOL1_K2ONLY") && atoi(getenv("AF3_ROWCOL1_K2ONLY")) != 0;
         static const bool rc8K2Only = getenv("AF3_ROWCOL8_K2ONLY") && atoi(getenv("AF3_ROWCOL8_K2ONLY")) != 0;
         const bool rcCanK2 = gout90::rowColEnv() && !fp8TriHopper() && hopperKernels() && bf16Tensor() &&
@@ -3183,6 +3184,19 @@ void pairUpdates(float* pair, const float* mask, int n, int C, const std::string
         if ((rcCanK2 && (tout90::FUSE_GIN_COL.done || rcK2Only)) || rc8CanK2) {
           gout90::ROWCOL.want = true;
           gout90::FUSE_GIN.want = false;
+#if !defined(AF3_BS8) || AF3_BS8
+          // At n=600, the default 132-SM transition takes HalfW2 with a 24-position
+          // tail. Tin auto is off below 832 here. Keep both readers stock if
+          // an override or a different consumer could invalidate that decision.
+          if (rc8CanK2 && fl90::orbitMode(n) && fl90::SPARSE_PASS &&
+              !fl90::SPARSE_SELECT_PASS && !fl90::SP_PROBE_PASS &&
+              lfmath::allowSpatt() && !lfmath::allowToma() && !TOMA_MULT_LOG2 && !TOMA_MULT_SQRT &&
+              !releaseBetween && mg::WORLD == 1 && tri90::smCount() == 132 &&
+              !gout90::gtTinEdgeOn(n) && !gout90::FUSE_TIN8.want) {
+            fl90::orbitPair.n = n;
+            fl90::orbitPair.requested = 11;
+          }
+#endif
           if (rc8CanK2 && rc8CanColOnly && !rc8K2Only && fl90::Rc8Fork::enabled() &&
               (!lfmath::allowSpatt() || (fl90::rc8SpattDenseEnv() && !lfmath::allowToma() && n <= 576 && !fl90::spLenOk(n, true))) &&
               (!lfmath::allowToma() || (fl90::rc8TomaEnv() && !TRUNK_TOMA_PASS)) &&
@@ -3343,7 +3357,19 @@ void pairUpdates(float* pair, const float* mask, int n, int C, const std::string
         }
       }
     }
+    if (fl90::orbitPair.written) {
+      if (!gout90::ROWCOL.have || !gout90::FUSE_TRANS.want || gout90::FUSE_TIN8.want) {
+        fprintf(stderr, "ORBIT layout: lost HalfW2 before column at %d\n", n);
+        lfExit(1);
+      }
+      fl90::orbitPair.column = true;
+    }
     gridAttention<T>(pair, mask, n, C, heads, D, pre + ".pairAttention2", true, swap, fork8); stage("grid.col");
+    if (fl90::orbitPair.written && !fl90::orbitPair.consumed) {
+      fprintf(stderr, "ORBIT layout: packed output missing its HalfW2 consumer at %d\n", n);
+      lfExit(1);
+    }
+    fl90::orbitPair = {};
     if (gout90::ROWCOL.have) { fprintf(stderr, "pairUpdates: the row attention's output was never applied (row + column form, n=%d)\n", n); lfExit(1); }
     if (tout90::FUSE_GIN_COL.done) { fprintf(stderr, "pairUpdates: toutGinBoth90 column outputs were never consumed (n=%d)\n", n); lfExit(1); }
     gout90::ROWCOL = {};

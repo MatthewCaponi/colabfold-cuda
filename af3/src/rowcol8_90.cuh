@@ -1405,10 +1405,20 @@ struct LayGT3HalfW2 {
   static_assert(SMEM <= 232448, "LayGT3HalfW2 SMEM");
 };
 
-template <bool EDGE, bool GENIE>
+#if RC8_SM90
+// One head, four consecutive b positions per 128-byte TMA line.
+__device__ __forceinline__ void orbitHalfLoad128(uint32_t dst, const CUtensorMap* m, uint64_t* bar,
+                                                int b, int a, uint64_t pol) {
+  asm volatile("cp.async.bulk.tensor.4d.shared::cluster.global.tile.mbarrier::complete_tx::bytes.L2::cache_hint [%0], [%1, {%3, %4, %5, %3}], [%2], %6;\n"
+               :: "r"(dst), "l"(m), "r"(su(bar)), "r"(0), "r"(b >> 2), "r"(a), "l"(pol) : "memory");
+}
+#endif
+
+template <bool EDGE, bool GENIE, int PK = 0>
 __global__ void __launch_bounds__(512, 1) goutTrans3K8HalfW2(const __grid_constant__ ParamsGT3B8 p) {
 #if RC8_SM90
   using L = LayGT3HalfW2;
+  static_assert(PK == 0 || (EDGE && !GENIE && (PK == 1 || PK == 11)));
   constexpr int NHW = 4;
   extern __shared__ __align__(1024) uint8_t smem[];
   auto sWoutFn    = [&]() __attribute__((always_inline)) { return smem + L::WOUT_O; };
@@ -1581,17 +1591,31 @@ __global__ void __launch_bounds__(512, 1) goutTrans3K8HalfW2(const __grid_consta
       bool isEdge; int ar, b0; tileOf(tIdx, isEdge, ar, b0);
       asm volatile("cp.async.bulk.wait_group.read 0;\n" ::: "memory");
       barExpect(xFullFn(cw), 8192); barExpect(m2FullFn(cw), 8192);
-      bool done = false;
-      if constexpr (EDGE) {
+      if constexpr (PK != 0) {
+        // HalfW2 fixes a, so the row reader is transposed and the column reader is not.
+        // Both packed boxes contain 16 lines per head, including the 2 x 8 edge.
         if (isEdge) {
-          tma3Hint(uXw, &p.mxEdge, xFullFn(cw), 0, b0, ar, xPol);
-          const uint32_t rStride = p.er == 2 ? 4096u : 2048u;
-#pragma unroll
-          for (int r = 0; r < 4; ++r) { if (r >= p.er) break; tma3Hint(uXw + 8192u + (uint32_t)r * rStride, &p.m2Edge, m2FullFn(cw), 0, p.a0 + ar + r, b0, xPol); }
-          done = true;
+          orbitHalfLoad128(uXw + 8192u, &p.m2Edge, m2FullFn(cw), b0, ar, xPol);
+          if constexpr (PK == 11) orbitHalfLoad128(uXw, &p.mxEdge, xFullFn(cw), b0, ar, xPol);
+          else tma3Hint(uXw, &p.mxEdge, xFullFn(cw), 0, b0, ar, xPol);
+        } else {
+          orbitHalfLoad128(uXw + 8192u, &p.m2, m2FullFn(cw), b0, ar, xPol);
+          if constexpr (PK == 11) orbitHalfLoad128(uXw, &p.mx, xFullFn(cw), b0, ar, xPol);
+          else tma3Hint(uXw, &p.mx, xFullFn(cw), 0, ar * p.n + b0, 0, xPol);
         }
+      } else {
+        bool done = false;
+        if constexpr (EDGE) {
+          if (isEdge) {
+            tma3Hint(uXw, &p.mxEdge, xFullFn(cw), 0, b0, ar, xPol);
+            const uint32_t rStride = p.er == 2 ? 4096u : 2048u;
+#pragma unroll
+            for (int r = 0; r < 4; ++r) { if (r >= p.er) break; tma3Hint(uXw + 8192u + (uint32_t)r * rStride, &p.m2Edge, m2FullFn(cw), 0, p.a0 + ar + r, b0, xPol); }
+            done = true;
+          }
+        }
+        if (!done) { tma3Hint(uXw, &p.mx, xFullFn(cw), 0, ar * p.n + b0, 0, xPol); tma3Hint(uXw + 8192u, &p.m2, m2FullFn(cw), 0, p.a0 + ar, b0, xPol); }
       }
-      if (!done) { tma3Hint(uXw, &p.mx, xFullFn(cw), 0, ar * p.n + b0, 0, xPol); tma3Hint(uXw + 8192u, &p.m2, m2FullFn(cw), 0, p.a0 + ar, b0, xPol); }
     }
     barWait(pFullFn(cw), it & 1);
     uint32_t go8[4][4] = {}; uint32_t accH[32], accBH[32];
@@ -1611,7 +1635,7 @@ __global__ void __launch_bounds__(512, 1) goutTrans3K8HalfW2(const __grid_consta
       uint32_t go8Row[4][4];
       const uint32_t rowE8 = (uint32_t)(16 * wiw + (ln & 15));
       const uint32_t rswE8 = rowE8 & 7u, hiE8 = (uint32_t)(ln >> 4);
-      auto runGate = [&](const uint32_t (&srcAcc)[32], uint32_t (&dstGo)[4][4], uint32_t rbE8, float e8hgV, float e8ioV) __attribute__((always_inline)) {
+      auto runGate = [&](const uint32_t (&srcAcc)[32], uint32_t (&dstGo)[4][4], uint32_t rbE8, float e8hgV, float e8ioV, bool packed) __attribute__((always_inline)) {
         const __half2 e8hgH2 = __float2half2_rn((4.f / AF3_GT3_GSC) * e8hgV);
         const uint32_t e8hgU = *reinterpret_cast<const uint32_t*>(&e8hgH2);
         const __half2 qH2 = __float2half2_rn(fminf(0.25f, 32.f * e8ioV));
@@ -1634,8 +1658,12 @@ __global__ void __launch_bounds__(512, 1) goutTrans3K8HalfW2(const __grid_consta
 #pragma unroll
         for (int k = 0; k < 4; ++k) {
           uint32_t e0a, e1a, e0b, e1b; const uint32_t ch = (uint32_t)(2 * k) + hiE8;
+          const uint32_t sub = (rowE8 & 3u) * 2u + hiE8, group = rowE8 >> 2;
+          const uint32_t addr = packed
+              ? rbE8 + k * 2048u + group * 128u + ((sub ^ (group & 7u)) << 4)
+              : rbE8 + rowE8 * 128u + ((ch ^ rswE8) << 4);
           asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];\n"
-                       : "=r"(e0a), "=r"(e1a), "=r"(e0b), "=r"(e1b) : "r"(rbE8 + ((ch ^ rswE8) << 4)) : "memory");
+                       : "=r"(e0a), "=r"(e1a), "=r"(e0b), "=r"(e1b) : "r"(addr) : "memory");
           dstGo[k][0] = gatePair(e0a, 4 * k, 0); dstGo[k][1] = gatePair(e1a, 4 * k, 1);
           dstGo[k][2] = gatePair(e0b, 4 * k + 2, 0); dstGo[k][3] = gatePair(e1b, 4 * k + 2, 1);
         }
@@ -1648,7 +1676,7 @@ __global__ void __launch_bounds__(512, 1) goutTrans3K8HalfW2(const __grid_consta
       }
       barWait(m2FullFn(cw), it & 1);
       wgWait1(); fenceR32(accH);
-      runGate(accH, go8Row, (uXw + 8192u) + rowE8 * 128u, p.e8hgRow, p.e8ioRow);
+      runGate(accH, go8Row, uXw + 8192u, p.e8hgRow, p.e8ioRow, PK != 0);
 #pragma unroll
       for (int e = 0; e < 4; ++e) fenceR4(go8Row[e]);
       wgWait0(); fenceR32(accBH);
@@ -1659,7 +1687,7 @@ __global__ void __launch_bounds__(512, 1) goutTrans3K8HalfW2(const __grid_consta
         chainE8_128h_kda<0>(accH, go8Row, (uint32_t)dw, (uint32_t)(dw >> 32));
       }
       barWait(xFullFn(cw), it & 1);
-      runGate(accBH, go8, uXw + rowE8 * 128u, p.e8hgCol, p.e8ioCol);
+      runGate(accBH, go8, uXw, p.e8hgCol, p.e8ioCol, PK == 11);
 #pragma unroll
       for (int e = 0; e < 4; ++e) fenceR4(go8[e]);
       wgWait0(); fenceR32(accH);
@@ -4564,10 +4592,23 @@ RC8_LINK void launch_ginColOnly90K8(const ParamsGC8& p, bool useLm, int sms, cud
   }
 }
 
-RC8_LINK void launch_goutTrans3K8Both(const ParamsGT3B8& p, bool edge, int sms, cudaStream_t stream, bool pdl) {
+RC8_LINK void launch_goutTrans3K8Both(const ParamsGT3B8& p, bool edge, int sms, cudaStream_t stream, bool pdl, int layout = 0) {
   static const bool gtOpt = !(getenv("AF3_RC8_GT_OPT") && atoi(getenv("AF3_RC8_GT_OPT")) == 0);
   static const bool gtPriv = !(getenv("AF3_RC8_GT_PRIV") && atoi(getenv("AF3_RC8_GT_PRIV")) == 0);
   const unsigned grid = (unsigned)(p.pairs < sms ? p.pairs : sms);
+  if (layout) {
+    if (!gtOpt || !gtPriv || !edge || !grid || p.n != 600 || p.a0 || p.er != 2 || p.esub != 1 ||
+        p.tilesRow != 9 || p.bodyTiles != 5400 || p.tiles != 5700 || (layout != 1 && layout != 11)) std::abort();
+    constexpr size_t SM = (size_t)detail::LayGT3HalfW2::SMEM;
+    auto packed = [&](auto tag) {
+      constexpr int K = decltype(tag)::value;
+      static LF_TLS uint64_t attrMask = 0;
+      detail::ensureSmemAttr(attrMask, detail::goutTrans3K8HalfW2<true, false, K>, SM);
+      detail::launchPdl(detail::goutTrans3K8HalfW2<true, false, K>, grid, 512u, SM, p, stream, pdl);
+    };
+    if (layout == 11) return packed(std::integral_constant<int, 11>{});
+    return packed(std::integral_constant<int, 1>{});
+  }
   if (grid == 0) return;
   if (gtOpt && gtPriv) {
     constexpr size_t SM = (size_t)detail::LayGT3HalfW2::SMEM;
@@ -4629,7 +4670,7 @@ RC8_LINK void launch_goutTrans3TinE8KBoth(const ParamsGT3TinB8& p, bool useI8, b
 
 #else
 void launch_ginColOnly90K8(const ParamsGC8& p, bool useLm, int sms, cudaStream_t stream, bool pdl);
-void launch_goutTrans3K8Both(const ParamsGT3B8& p, bool edge, int sms, cudaStream_t stream, bool pdl);
+void launch_goutTrans3K8Both(const ParamsGT3B8& p, bool edge, int sms, cudaStream_t stream, bool pdl, int layout = 0);
 void launch_goutTrans3TinE8KBoth(const ParamsGT3TinB8& p, bool useI8, bool edge, int sms, cudaStream_t stream, bool pdl);
 #endif
 

@@ -5259,7 +5259,23 @@ inline bool runGateTrans(const half* gathered, const half* Wout, const float* ob
                 pb.bodyTiles = q.bodyTiles; pb.er = q.er; pb.esub = q.esub;
                 pb.eps = q.eps; pb.inv1 = q.inv1; pb.inv2 = q.inv2;
                 pb.e8hgCol = e8hgC; pb.e8ioCol = q.e8io; pb.e8hgRow = e8hgR; pb.e8ioRow = e8ioR; pb.prePair = q.prePair != 0;
-                rowcol8_90::launch_goutTrans3K8Both(pb, true, sms, STREAM, pdl);
+                const int layout = n == 600 ? fl90::orbitJoin(n) : 0;
+                if (layout) {
+                  // [head][a][b][32]. At b=576 only six quartets are live on each
+                  // of the two edge rows. TMA zero-fills the final two on each row.
+                  auto wide = [N = (uint64_t)n](const void* ptr, bool edge) {
+                    return tc5a::map4(CU_TENSOR_MAP_DATA_TYPE_UINT8, ptr, {128,N/4,N,4},
+                                      {128,32*N,32*N*N}, {128,edge ? 8u : 16u,edge ? 2u : 1u,4},
+                                      CU_TENSOR_MAP_SWIZZLE_128B);
+                  };
+                  pb.m2 = wide(ROWCOL.rowO, false);
+                  pb.m2Edge = wide(ROWCOL.rowO, true);
+                  if (layout == 11) {
+                    pb.mx = wide(gathered, false);
+                    pb.mxEdge = wide(gathered, true);
+                  }
+                }
+                rowcol8_90::launch_goutTrans3K8Both(pb, true, sms, STREAM, pdl, layout);
               }
               ROWCOL = {};
             } else if (gtTinEdgeOn(n) && FUSE_TIN8.want && !FUSE_TIN8.done && tr && q0 == 0 && rows == (size_t)n * n &&
