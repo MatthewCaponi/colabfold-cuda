@@ -5224,6 +5224,34 @@ void diffusionTransformer(float* act, const float* cond, const float* mask, int 
   zeroOnce(x, sProws * C * sizeof(T)); zeroOnce(o, sProws * Wd * sizeof(T));
   if (noResidual) zeroOnce(tn, sProws * C * sizeof(T));
   zeroOnce(gated, sProws * I * sizeof(T));
+  // ORBIT: single-shape Hopper timing experiment. Keep the private allocations
+  // for ineligible blocks and leave the deferred projection in its own buffer.
+  static const bool slotOn = [] {
+    const char* v = getenv("ORBIT_DTSLOT");
+    return v && v[0] == '3' && !v[1] && !getenv("AF3_QK8_EXPAND") && !getenv("AF3_VT8_EXPAND") &&
+           !getenv("AF3_QKVG8") && !getenv("AF3_UP8") && !getenv("AF3_DOWN8") && !getenv("AF3_UPSW90");
+  }();
+  static const bool slotTrace = getenv("ORBIT_DTTRACE") && atoi(getenv("ORBIT_DTTRACE")) == 1;
+  T* const privateAtt = att;
+  T* const privateGated = gated;
+  uint8_t* slotB = nullptr;
+  size_t slotPad = 0;
+  if (slotOn && std::is_same_v<T, half> && !tok && !shardedQ && !noResidual && !ADA_RAW &&
+      mg::WORLD == 1 && C == 768 && Wd == C && I == 1536 && heads == 16 && D == 48 &&
+      NS == 5 && tc.nblocks == 24 && n >= 200 && n <= 1400 && n % 8 == 0 &&
+      sN == n && krows == 5*n && grows == sProws && grows >= (size_t)krows &&
+      lfmath::allowApprox2() && !lfmath::allowToma() && !fl90::PV_HACC_HOLD &&
+      !fl90::PV_HACC_OFF && !fl90::PV_TRUNK_REDONE && !DT_QKWIN_WARM &&
+      fp8TriHopper() && tri90::smCount() == 132) {
+    // Gate and attention can write up to grows * I bytes. The tail of
+    // the FP8 activation must stay zero for the padded down projection.
+    slotPad = (grows - krows) * I;
+    const size_t span = grows * I + slotPad;
+    slotB = scratch<uint8_t>("dt.orbitB", span);
+    static LF_TLS std::tuple<uint64_t,uint8_t*,int> initialized{};
+    const auto now = std::make_tuple(SCRATCH_RELEASES + 1, slotB, n);
+    if (initialized != now) { CK(cudaMemsetAsync(slotB, 0, span, STREAM)); initialized = now; }
+  }
   if (tok) for (int k = 0; k < 2; ++k) zeroOnce(qS[k]->local, (prows + 128) * 4 * Wd * sizeof(T));
 
   const float one = 1.f, zero = 0.f;
@@ -5276,6 +5304,7 @@ void diffusionTransformer(float* act, const float* cond, const float* mask, int 
     const int diffY8Fmt8 = y8Fine ? 0 : diffY8Base8, diffY8Fmt16 = y8Fine ? 0 : diffY8Base16;
     lfmath::DT_BLK = b;   // (#1234)
     if (!tok && tc.nblocks == 24 && qkWinWarmSkip(b)) continue;
+    if (slotB) { att = privateAtt; gated = privateGated; }
     std::string B = Tn + ".superBlocks." + std::to_string(b / perSuper) + ".blocks." + std::to_string(b % perSuper);
     std::string qBiasKey = B + ".qBias";      // (#863h: the mixed bias where the block takes the mixed Q / K weights - one set)
     const T* g = gNorm + (size_t)b * 4 * C; const T* z = gRaw + (size_t)b * 2 * C;
@@ -5445,6 +5474,12 @@ void diffusionTransformer(float* act, const float* cond, const float* mask, int 
       qkvOnly = tokenAttention && ADA_RAW && !kqNorm && grows > 1024 && tri90::smCount() >= 114;
       tokV256 = tokenAttention && !qkvOnly && !kqNorm && tk90::tokV256Eligible(n, heads, NS);
     }
+    // Single stream, preserve the existing PDL waits. Each overwrite follows
+    // the last reader of the previous value: QKV -> attention -> output ->
+    // adaptive LN -> SwiGLU -> down. No forked transition or alternate QKV.
+    const bool shareSlots = slotB && !bfork && !prevFused && !qkvOnly && !kqNorm &&
+        qkvg8Mode == 6 && qkvg8 && x8 && !vg8 && useO8 && DT_ACT_F16 && DT_ACT_BF16 &&
+        (ldr & 7) == 0 && (ldn & 7) == 0;
     bool qkvEarly = false;      // (our QKV kernel, which lets the attention start under its tail: then its bias may be asked for early)
     if (qkvOnly) {
       auto wq = concatColumns(B + ".qkv~", C, {{B + ".qProjection", Wd, false}, {B + ".kProjection", Wd, false},
@@ -5620,6 +5655,7 @@ void diffusionTransformer(float* act, const float* cond, const float* mask, int 
                     auto& was = g8Shape[g8];
                     const auto now = std::make_tuple(SCRATCH_RELEASES + 1, g8Bytes, n);
                     if (was != now) { CK(cudaMemsetAsync(g8, 0, g8Bytes, STREAM)); was = now; }
+                    if (shareSlots) g8 = slotB;
                   }
                   mixed = dgemm90::launchMixWRes144(x8, (int)rows, w8.w, 4 * Wd, w8.a, Wd, (int)grows, C, wv, vt, n, NS, heads, vtAlpha,
                                                     qk8, W(qBiasKey), QK8_S, g8);
@@ -5705,6 +5741,7 @@ void diffusionTransformer(float* act, const float* cond, const float* mask, int 
                 auto& was = g8Shape[g8];
                 const auto now = std::make_tuple(SCRATCH_RELEASES + 1, g8Bytes, n);
                 if (was != now) { CK(cudaMemsetAsync(g8, 0, g8Bytes, STREAM)); was = now; }
+                if (shareSlots) g8 = slotB;
               }
               half* o16 = at(qkvg, 4 * Wd);
               static const int qkv8Nw4 = getenv("AF3_QKVG8_NW4") ? atoi(getenv("AF3_QKVG8_NW4")) : 1;
@@ -5883,6 +5920,7 @@ void diffusionTransformer(float* act, const float* cond, const float* mask, int 
       if (useO8) {
         o8 = scratch<uint8_t>("dt.o8", sProws * Wd);
         zeroOnce(o8, sProws * Wd);
+        if (shareSlots) o8 = x8;
         tk90::TOK90_E8 = o8Sc; tk90::TOK90_RAN = false; tk90::TOK90_V256 = tokV256;
         // (the bias made before the steps - not refreshed by this block: its tiles may be asked for before the wait. Only behind
         // our QKV kernel: behind the library's - 522 tokens - +6 ms on an SXM)
@@ -5945,6 +5983,7 @@ void diffusionTransformer(float* act, const float* cond, const float* mask, int 
       if constexpr (std::is_same_v<T, half>) {
         const half* wo = Wh(B + ".Transition2");
         if (dgemm90::useFp8OutZy((int)grows, Wd, C, att)) {
+          if (shareSlots) att = reinterpret_cast<T*>(slotB);
           static std::map<std::pair<const half*, int>, std::pair<uint8_t*, float>> packed8P32;
           static const bool hookP32 = (FORGET_HOOKS.push_back([] { packed8P32.clear(); }), true);
           (void)hookP32;
@@ -6067,6 +6106,7 @@ void diffusionTransformer(float* act, const float* cond, const float* mask, int 
       if (on && !tok && !noResidual && C == 768 && krows >= 64 && (ldr % 4) == 0 && (ldn % 4) == 0) {
         uint8_t* tn8 = scratch<uint8_t>("dt.tn8", sProws * C);
         zeroOnce(tn8, sProws * C);
+        if (shareSlots) tn8 = x8;
         const float x8ScU = !ADA_RAW ? exp2f(4.f - (float)diffX8Sh()) : 16.f;
         ADALN_E8 = x8ScU;
         if (attResFused) {
@@ -6079,6 +6119,14 @@ void diffusionTransformer(float* act, const float* cond, const float* mask, int 
         }
         ADALN_E8 = 0.f;
         if (!up && dOn && fuseOn && I == 1536 && upsw90::use((int)krows, C, I)) {
+          if (shareSlots) {
+            gated = reinterpret_cast<T*>(slotB + slotPad);
+            if (slotTrace)
+              fprintf(stderr, "DTSLOT arm=3 n=%d b=%d eligible=1 g8=%d A=%d Bgate=%d Batt=%d Bup=%d shift=%zu\n",
+                      n, b, (int)(g8Blk != nullptr), (int)(o8 == x8 && tn8 == x8),
+                      (int)(g8Blk == slotB), (int)((uint8_t*)att == slotB),
+                      (int)((uint8_t*)gated == slotB + slotPad), slotPad);
+          }
           const int pm = upsw90::packMode8((int)krows, C, I, gated, true);
           const int dropU = (pm == 3) ? tri90::w8DropUp((int)krows) : 0;
           auto wUp = upsw90::packUpW8(Wh(w1), C, I, 2, pm, dropU, -1, b);
