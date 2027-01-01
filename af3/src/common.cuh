@@ -499,6 +499,14 @@ inline int q16PackedMaxEnv() { static const int v = getenv("AF3_Q16_PACKED_MAX")
 // row group before). With it every P8 instance runs the four-warpgroup step (flash90_stream16.cuh USE_4P; it was LAST 64 only):
 // 1,376 -1.0 pct. Bench7 lengths keep their instances: 600 is the 4x2 reader, 1,000 / 1,200 have no P8, 1,400 is <64> (unchanged)
 inline bool p8Tail16();         // (defined with the sparse state below)
+// (fable, length generality) 4k + 1 query tiles were left out of the packed Q as a whole because the 4x3 reader ran there and has no
+// packed-Q form (outside fl4x3B32On). With a last key tile of 49..64 keys such a length runs the 4x4 reader (flash90.cuh
+// avoid4x3L64, level 2), which reads packed Q at every other tile count: same rule there now. GH200 16-bit dense R10 warm trunk,
+// equal bytes: 1,344 -0.5..-1.1 pct, 1,333 -0.8, 1,600 -0.5 (1,088 / 832 / 576 unchanged). AF3_Q16_PK_4K1=0: as before.
+inline bool q16Packed4k1(int n) {
+  static const bool on = !(getenv("AF3_Q16_PK_4K1") && !atoi(getenv("AF3_Q16_PK_4K1")));
+  return on && (n - 1) % 64 >= 48 && lfmath::allowApprox2();
+}
 inline bool q16PackedOn(int n) {
   static const char* raw = getenv("AF3_Q16_PACKED");
   static const int lo = raw ? atoi(raw) : 1281;
@@ -515,7 +523,7 @@ inline bool q16PackedOn(int n) {
   const bool rhP6 = !raw && (blk32kP6Win(n) || fl4x3B32On(n));
   return ok && lfmath::approxManaged() && !PV_HACC_OFF && !PV_HACC_HOLD &&
          ((lo > 0 && n >= lo && n >= 1089 && qt1 != 16) || rhP6) &&
-         n <= q16PackedMaxEnv() && n <= flFastMax(false) && ((n & 7) == 0 || blk32kPadEnv() >= 2) && ((qt1 % 4) != 1 || fl4x3B32On(n));   // (fable TEST: pad value 2)
+         n <= q16PackedMaxEnv() && n <= flFastMax(false) && ((n & 7) == 0 || blk32kPadEnv() >= 2) && ((qt1 % 4) != 1 || fl4x3B32On(n) || q16Packed4k1(n));   // (fable TEST: pad value 2)
 }
 // (#1122 BIO-RAT Q8E4, 16-bit --approx=2 --no-fp8: store pre-scaled Q in E4M3, decoded to FP16 before every product;
 //  AF3_Q8_E4M3=0 disables. Set by toutGin90K/goutgGin90K when HACC writes E4M3 Q, consumed and cleared by flash90::runR.
