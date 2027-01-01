@@ -27,6 +27,9 @@ namespace fl90 {
 // via p.mq8, scaled in-place in SMEM, and read via SS WGMMA so 2 accumulators fit inside setmaxnreg 32/112 (480<=480 pool).
 // Branchless odd-QT support (ChatGPT): when q0 + BQ >= n, producer loads q1 = q0 (valid Q/bias) and consumer's existing i < n
 // writeOut guard suppresses the dummy Q1 output -> zero C7511, zero R2UR, full wait1 overlap, and uniform 132-CTA load balance.
+#ifndef LF_FL16_LEAN
+#define LF_FL16_LEAN 3   // (fable: lean E4M3 write-out of streamRows16_4x2K / 4x3K / 4x4K, byte-identical, same pvOvf verdict; bit 1 = overflow test without its implied terms, bit 2 = one address a row + predicated store; 0 = the old code)
+#endif
 template <int LAST, bool ROW_HEADS, int EXP_FMA, bool ODD_SOLO, bool PV_HACC>
 __global__ void __launch_bounds__(640, 1) streamRows16_4x2K(const __grid_constant__ Params p) {
 #if LF_FL90
@@ -179,6 +182,10 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x2K(const __grid_constan
     auto writeOut = [&](int rOff, int qOff, const PVAcc<PV_HACC>& acc, uint32_t ovfBad = 0u) {
       const bool live = row0 + rOff < p.rows;
       const float inv0 = acc.inv(0, PV_HACC ? p.outSc : 1.f), inv1 = acc.inv(1, PV_HACC ? p.outSc : 1.f);
+      constexpr int LEAN16 = (PV_HACC && EF == 24) ? LF_FL16_LEAN : 0;
+      const size_t oPsL = p.outPosStride;   // (fable LF_FL16_LEAN & 2: the row's output byte offset once, outside the guard)
+      const size_t oOffL = (LEAN16 & 2) ? (size_t)(row0 + rOff) * p.outRowStride + (size_t)(qOff + warp * 16 + g) * oPsL
+                             + (p.hPlane ? (size_t)(unsigned)(h * n) * (unsigned)n * 32u : (size_t)(h * D)) + ((tig & 1) * 2 + (tig >> 1)) * 8 : (size_t)0;
       // (EF24) the per-item test as bits: acc.overflowed(side) (l and o exponent carries), the four output words' exponent carries,
       // !isfinite(inv) and the side's rescale reject, OR-ed into ovfAny; bit 15 or 31 set <=> the per-item test would have fired.
       auto noteOvf = [&](const uint32_t (&r)[4], int side, float inv, uint32_t ovfBad) __attribute__((always_inline)) {
@@ -204,6 +211,27 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x2K(const __grid_constan
           const uint32_t B = (uint32_t)b[2] | ((uint32_t)b[3] << 16);
           const uint32_t K = (tig & 1) ? B : A;
           const uint32_t S = __shfl_xor_sync(0xffffffffu, (tig & 1) ? A : B, 1);
+          if constexpr (LEAN16 != 0) {
+            // (fable LF_FL16_LEAN, PV_HACC EF 24 only. bit 1: the o words and isfinite(inv) of noteOvf are implied by the r words - r = o * inv - c is
+            //  not finite wherever o or inv is not - so l and the four r words give the same verdict; bit 2: predicated store at p.out + the row offset)
+            const bool ok = live && i < n;
+            const uint2 out8 = (tig & 1) ? make_uint2(S, K) : make_uint2(K, S);
+            uint32_t m = expCarry2(acc.l[side]) | expCarry2(r[0]) | expCarry2(r[1]) | expCarry2(r[2]) | expCarry2(r[3]);
+            if constexpr ((LEAN16 & 1) == 0) {
+#pragma unroll
+              for (int et = 0; et < 4; ++et) { m |= expCarry2(acc.o[2 * et + side]); }
+              m |= isfinite(inv) ? 0u : 0x00008000u;
+            }
+            m |= ovfBad & (side ? 0x80000000u : 0x00008000u);
+            if constexpr ((LEAN16 & 2) != 0) {
+              if (ok) *reinterpret_cast<uint2*>(reinterpret_cast<uint8_t*>(p.out) + (oOffL + (side ? (size_t)8 * oPsL : (size_t)0))) = out8;
+            } else {
+              const int off8 = ((tig & 1) * 2 + (tig >> 1)) * 8;
+              if (ok) *reinterpret_cast<uint2*>(reinterpret_cast<uint8_t*>(p.out) + (size_t)(row0 + rOff) * p.outRowStride
+                                      + (size_t)i * p.outPosStride + (p.hPlane ? (size_t)(unsigned)(h * n) * (unsigned)n * 32u : (size_t)(h * D)) + off8) = out8;
+            }
+            ovfAny |= ok ? m : 0u;
+          } else
           if (live && i < n) {
             const uint2 out8 = (tig & 1) ? make_uint2(S, K) : make_uint2(K, S);
             const int off8 = ((tig & 1) * 2 + (tig >> 1)) * 8;
@@ -675,6 +703,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x3K(const __grid_constan
   constexpr bool U195 = !FZ_NO195;
   // (#1230) q8_16, out8 and no qBias are literals too in a frozen instance (flFrozen16 tests them)
   constexpr bool FZO = FZ;
+  constexpr int LEAN16 = FZO ? LF_FL16_LEAN : 0;   // (fable LF_FL16_LEAN: frozen instances only)
 #if LF_FL90
   constexpr int D = 32, NST = 3, QSLOTS = 1;
   constexpr bool P6 = (EXP_FMA == 28);
@@ -1023,6 +1052,10 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x3K(const __grid_constan
       const bool live = rowIdx < p.rows;
       const float inv0 = acc.inv(0, p.outSc), inv1 = acc.inv(1, p.outSc);
       uint32_t bad = 0u;     // (the written sides' expCarry2(sideSum): LF_FL_PVOVF)
+      // (fable LF_FL16_LEAN & 2: the row's output byte offset once, outside the guard; the pointer is formed from p.out only under the live predicate)
+      const size_t oPsL = p.outPosStride;
+      const size_t oOffL = (LEAN16 & 2) ? (size_t)rowIdx * p.outRowStride + (size_t)(qOff + warp * 16 + g) * oPsL
+                             + (p.hPlane ? (size_t)(unsigned)(h * n) * (unsigned)n * 32u : (size_t)(h * D)) + ((tig & 1) * 2 + (tig >> 1)) * 8 : (size_t)0;
 #pragma unroll
       for (int side = 0; side < 2; ++side) {
         const float inv = side ? inv1 : inv0;
@@ -1038,12 +1071,22 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x3K(const __grid_constan
           const uint32_t B = (uint32_t)b[2] | ((uint32_t)b[3] << 16);
           const uint32_t K = (tig & 1) ? B : A;
           const uint32_t S = __shfl_xor_sync(0xffffffffu, (tig & 1) ? A : B, 1);
+          if constexpr ((LEAN16 & 2) != 0) {
+            const bool ok = live && i < n;
+            const uint2 out8 = (tig & 1) ? make_uint2(S, K) : make_uint2(K, S);
+            uint32_t bd = expCarry2(acc.sideSum(r, side));
+            if constexpr ((LEAN16 & 1) == 0) { bd |= expCarry2(r[0]) | expCarry2(r[1]) | expCarry2(r[2]) | expCarry2(r[3]); }
+            if constexpr (EF == 24) { bd |= (ovfBad & (side ? 0x80000000u : 0x00008000u)) ? 0x80008000u : 0u; }
+            if (ok) *reinterpret_cast<uint2*>(reinterpret_cast<uint8_t*>(p.out) + (oOffL + (side ? (size_t)8 * oPsL : (size_t)0))) = out8;
+            bad |= ok ? bd : 0u;
+          } else
           if (live && i < n) {
             const uint2 out8 = (tig & 1) ? make_uint2(S, K) : make_uint2(K, S);
             const int off8 = ((tig & 1) * 2 + (tig >> 1)) * 8;
             *reinterpret_cast<uint2*>(reinterpret_cast<uint8_t*>(p.out) + (size_t)rowIdx * p.outRowStride
                                       + (size_t)i * p.outPosStride + (p.hPlane ? (size_t)(unsigned)(h * n) * (unsigned)n * 32u : (size_t)(h * D)) + off8) = out8;
-            bad |= expCarry2(acc.sideSum(r, side)) | expCarry2(r[0]) | expCarry2(r[1]) | expCarry2(r[2]) | expCarry2(r[3]);
+            if constexpr ((LEAN16 & 1) != 0) { bad |= expCarry2(acc.sideSum(r, side)); }
+            else { bad |= expCarry2(acc.sideSum(r, side)) | expCarry2(r[0]) | expCarry2(r[1]) | expCarry2(r[2]) | expCarry2(r[3]); }
             if constexpr (EF == 24) if (ovfBad & (side ? 0x80000000u : 0x00008000u)) bad |= 0x80008000u;
           }
         } else {
@@ -1611,6 +1654,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
   // (#1230) q8_16, out8 and no qBias are literals too in a frozen instance (flFrozen16 tests them);
   // not in <48, no ROW_HEADS>: there ptxas would serialise the products (C7512, 52 waits -> 161)
   constexpr bool FZO = FZ && !(LAST == 48 && !ROW_HEADS);
+  constexpr int LEAN16 = !FZO ? 0 : (LAST == 64) ? (LF_FL16_LEAN & 1) : LF_FL16_LEAN;   // (fable LF_FL16_LEAN: frozen instances only; LAST 64: bit 1 only)
 #if LF_FL90
   static_assert(!HPAIR || (ROW_HEADS && !SPLIT && (EXP_FMA == 24 || EXP_FMA == 28)), "HPAIR: the plain row-major EF24 body only");
   constexpr bool P6 = (EXP_FMA == 28 || EXP_FMA == 30);
@@ -2354,6 +2398,10 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
       const bool live = rowIdx < p.rows;
       const float inv0 = acc.inv(0, p.outSc), inv1 = acc.inv(1, p.outSc);
       uint32_t bad = 0u;     // (the written sides' expCarry2(sideSum): LF_FL_PVOVF)
+      // (fable LF_FL16_LEAN & 2: the row's output byte offset once, outside the guard; the pointer is formed from p.out only under the live predicate)
+      const size_t oPsL = p.outPosStride;
+      const size_t oOffL = (LEAN16 & 2) ? (size_t)rowIdx * p.outRowStride + (size_t)(qOff + warp * 16 + g) * oPsL
+                             + (p.hPlane ? (size_t)(unsigned)(h * n) * (unsigned)n * 32u : (size_t)(h * D)) + ((tig & 1) * 2 + (tig >> 1)) * 8 : (size_t)0;
 #pragma unroll
       for (int side = 0; side < 2; ++side) {
         const float inv = side ? inv1 : inv0;
@@ -2369,12 +2417,22 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
           const uint32_t B = (uint32_t)b[2] | ((uint32_t)b[3] << 16);
           const uint32_t K = (tig & 1) ? B : A;
           const uint32_t S = __shfl_xor_sync(0xffffffffu, (tig & 1) ? A : B, 1);
+          if constexpr ((LEAN16 & 2) != 0) {
+            const bool ok = live && i < n;
+            const uint2 out8 = (tig & 1) ? make_uint2(S, K) : make_uint2(K, S);
+            uint32_t bd = expCarry2(acc.sideSum(r, side));
+            if constexpr ((LEAN16 & 1) == 0) { bd |= expCarry2(r[0]) | expCarry2(r[1]) | expCarry2(r[2]) | expCarry2(r[3]); }
+            if constexpr (EF == 24) { bd |= (ovfBad & (side ? 0x80000000u : 0x00008000u)) ? 0x80008000u : 0u; }
+            if (ok) *reinterpret_cast<uint2*>(reinterpret_cast<uint8_t*>(p.out) + (oOffL + (side ? (size_t)8 * oPsL : (size_t)0))) = out8;
+            bad |= ok ? bd : 0u;
+          } else
           if (live && i < n) {
             const uint2 out8 = (tig & 1) ? make_uint2(S, K) : make_uint2(K, S);
             const int off8 = ((tig & 1) * 2 + (tig >> 1)) * 8;
             *reinterpret_cast<uint2*>(reinterpret_cast<uint8_t*>(p.out) + (size_t)rowIdx * p.outRowStride
                                       + (size_t)i * p.outPosStride + (p.hPlane ? (size_t)(unsigned)(h * n) * (unsigned)n * 32u : (size_t)(h * D)) + off8) = out8;
-            bad |= expCarry2(acc.sideSum(r, side)) | expCarry2(r[0]) | expCarry2(r[1]) | expCarry2(r[2]) | expCarry2(r[3]);
+            if constexpr ((LEAN16 & 1) != 0) { bad |= expCarry2(acc.sideSum(r, side)); }
+            else { bad |= expCarry2(acc.sideSum(r, side)) | expCarry2(r[0]) | expCarry2(r[1]) | expCarry2(r[2]) | expCarry2(r[3]); }
             if constexpr (EF == 24) if (ovfBad & (side ? 0x80000000u : 0x00008000u)) bad |= 0x80008000u;
           }
         } else {
