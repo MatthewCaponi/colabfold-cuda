@@ -4683,6 +4683,7 @@ __device__ __forceinline__ uint16_t encodeBiasE4M3x2(float a, float b) {
 // Row-shifted OCP E4M3 8-bit pair bias for single-instruction F2FP.F16.E4M3.UNPACK_B decode in tok90.
 // Softmax-invariant row center c = mx - shift (default shift = 2.0: peak exact at +2.0, active [mx-4, mx] in [-2, +2],
 // tail saturates cleanly to -448.0 = 0xFE via satfinite, never emitting 0x7F/0xFF NaN).
+template <int K = 3>
 __global__ void __launch_bounds__(128, 4)
 encodeBiasCode1K(Bias8Pack24 bp, int n, int stride, int stride8, unsigned* ovf, float shift) {
   const int b = (int)blockIdx.y;
@@ -4691,11 +4692,11 @@ encodeBiasCode1K(Bias8Pack24 bp, int n, int stride, int stride8, unsigned* ovf, 
   const int lane = (int)(threadIdx.x & 31);
   const half* src = bp.in[b] + (size_t)row * stride;
   uint8_t* dst = bp.out[b] + (size_t)row * stride8;
-  uint4 lo[3], hi[3];
+  uint4 lo[K], hi[K];
   float mx = -INFINITY;
   bool bad = false;
 #pragma unroll
-  for (int k = 0; k < 3; ++k) {
+  for (int k = 0; k < K; ++k) {
     const int j0 = (k * 32 + lane) * 16;
     if (j0 < stride8) {
       lo[k] = (j0 + 8 <= stride) ? *reinterpret_cast<const uint4*>(src + j0) : make_uint4(0u, 0u, 0u, 0u);
@@ -4730,7 +4731,7 @@ encodeBiasCode1K(Bias8Pack24 bp, int n, int stride, int stride8, unsigned* ovf, 
   }
   const float c = isfinite(mx - shift) ? (mx - shift) : mx;
 #pragma unroll
-  for (int k = 0; k < 3; ++k) {
+  for (int k = 0; k < K; ++k) {
     const int j0 = (k * 32 + lane) * 16;
     if (j0 < stride8) {
       const half* h0 = reinterpret_cast<const half*>(&lo[k]);
@@ -4801,7 +4802,7 @@ inline void encodeAllBias8(TransformerCache& tc, int n, const char* prefix = "dt
                         && (int)tc.biasHalf.size() == 24 && tc.biasHalf[0] != nullptr
                         && (tc.stride & 7) == 0;
   const int stride8 = (tc.stride + 63) & ~63;
-  if (!eligible || stride8 > 1536) {
+  if (!eligible || stride8 > std::min(2560, tk90::tokMaxN())) {
     if (held8 > 0) releaseScratch({ prefix });
     return;
   }
@@ -4824,7 +4825,11 @@ inline void encodeAllBias8(TransformerCache& tc, int n, const char* prefix = "dt
   fl90::PV_HACC_USED = true;
   const int rowsTotal = 16 * n;
   static const float e4Shift = getenv("AF3_TOK_B8_E4_SHIFT") ? (float)atof(getenv("AF3_TOK_B8_E4_SHIFT")) : 2.0f;
-  encodeBiasCode1K<<<dim3((unsigned)((rowsTotal + 3) / 4), 24u), 128, 0, STREAM>>>(bp, n, tc.stride, stride8, fl90::pvOvfPtr(), e4Shift);
+  if (stride8 <= 1536) {
+    encodeBiasCode1K<3><<<dim3((unsigned)((rowsTotal + 3) / 4), 24u), 128, 0, STREAM>>>(bp, n, tc.stride, stride8, fl90::pvOvfPtr(), e4Shift);
+  } else {
+    encodeBiasCode1K<5><<<dim3((unsigned)((rowsTotal + 3) / 4), 24u), 128, 0, STREAM>>>(bp, n, tc.stride, stride8, fl90::pvOvfPtr(), e4Shift);
+  }
 }
 
 inline void prepareTransformer(const float* pairCond, int n, bool* megaBiasSetup = nullptr) {
@@ -5960,12 +5965,13 @@ void diffusionTransformer(float* act, const float* cond, const float* mask, int 
             static const int tok5s3q16On = getenv("AF3_TOK_5S3Q") ? atoi(getenv("AF3_TOK_5S3Q")) : 1;
             static const int tok469_16On = getenv("AF3_TOK_469") ? atoi(getenv("AF3_TOK_469")) : 1;
             static const bool tok5s3q16GenOn = !(getenv("AF3_TOK_5S3Q16_GEN") && !atoi(getenv("AF3_TOK_5S3Q16_GEN")));
+            static const bool diff16Qg8LongOn = !(getenv("AF3_DIFF16_QG8_LONG") && !atoi(getenv("AF3_DIFF16_QG8_LONG")));
             const int qtDiff = (n + 63) / 64, lastDiff = n - (qtDiff - 1) * 64;
             const bool tokTakes16Qg8 =
                 (tok468On > 0 && tok468Qt1112On > 0 && tok5s2qOn > 0 && (qtDiff == 11 || qtDiff == 12) && sms >= 128) ||
                 (tok5s2qOn > 0 && sms >= 128 && (qtDiff == 16 || (tok5s2q800On >= 2 && qtDiff == 13) || (tok5s2qGenOn > 0 && (qtDiff == 14 || qtDiff == 15 || ((qtDiff == 11 || qtDiff == 12) && lastDiff <= 48))))) ||
                 (tok469_16On > 0 && tok5s3q16On > 0 && ((qtDiff == 19 && sms >= 132) || (tk90::tok6wg2q16ExtUseB8(qtDiff) && sms >= 128))) ||
-                (tok5s3q16On > 0 && qtDiff >= 20 && qtDiff <= 22 && (lastDiff > 48 || tok5s3q16GenOn) && sms >= 128);
+                (tok5s3q16On > 0 && qtDiff >= 20 && (qtDiff <= 22 || (diff16Qg8LongOn && tk90::tokMaxN() > 1536 && n <= tk90::tokMaxN())) && (lastDiff > 48 || tok5s3q16GenOn) && sms >= 128);
             const bool can16Qg8Base = diff16Qg8Env && tokTakes16Qg8 && !fp8TriHopper() && lfmath::allowApprox2() &&
                 tokV256 && !fl90::PV_HACC_OFF && !fl90::PV_HACC_HOLD && !shardedQ && !tok && !qkvOnly && !kqNorm &&
                 NS == 5 && heads == 16 && D == 48 && MASK_ALL_ONES && !useO8 &&

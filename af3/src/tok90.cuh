@@ -82,7 +82,7 @@ inline int tokDeviceSms();
 //  --approx=1 keep 1,408 and their bytes (the level is asked on every call, never cached). AF3_TOK_MAXN=1408 restores the old
 //  cap; 25 tiles and more need a second wave and are not measured, so the dial stops at 1,536.)
 inline int tokMaxN() {
-  static const int v = getenv("AF3_TOK_MAXN") ? std::min(1536, std::max(1408, atoi(getenv("AF3_TOK_MAXN")))) : 1536;
+  static const int v = getenv("AF3_TOK_MAXN") ? std::min(2560, std::max(1408, atoi(getenv("AF3_TOK_MAXN")))) : 2560;
   return lfmath::allowApprox2() ? v : 1408;
 }
 inline int tok5s3qGenEnv() { static const int v = getenv("AF3_TOK_5S3Q_GEN") ? atoi(getenv("AF3_TOK_5S3Q_GEN")) : 1; return v; }
