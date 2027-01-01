@@ -2957,7 +2957,9 @@ f16TileStrip192_128WsPersistK(const __grid_constant__ std::conditional_t<QG8, Qk
   const bool grpA = (b < 66);
   const int bi = grpA ? b : (b - 66);
   const int col3 = bi / 22, sl = bi - col3 * 22;
-  const int m192 = sl * 192, m128 = 4224 + sl * 128;
+  const bool is3R = (p.M <= 5632);
+  const int sl128 = is3R ? (sl < 11 ? sl : sl - 11) : sl;
+  const int m192 = sl * 192, m128 = 4224 + sl128 * 128;
   const int nG = (11 - col3) * BN, nV = (8 - col3) * BN, nK = (5 - col3) * BN, nQ = (2 - col3) * BN;
   const bool has128 = (m128 < p.M);
 
@@ -2976,13 +2978,22 @@ f16TileStrip192_128WsPersistK(const __grid_constant__ std::conditional_t<QG8, Qk
     asm volatile("{ .reg .pred p; elect.sync _|p, 0xffffffff; selp.u32 %0, 1, 0, p; }\n" : "=r"(el));
     if (el) {
       int u = 0;
-      const int nT = has128 ? 4 : 2;
+      const int n128 = is3R ? 1 : 2;
+      const int nT = has128 ? (2 + n128) : 2;
 #pragma unroll 1
       for (int ti = 0; ti < nT; ++ti) {
-        const bool is192 = grpA ? (ti < 2) : (!has128 || ti >= 2);
+        const bool is192 = grpA ? (ti < 2) : (!has128 || ti >= n128);
         const int m0 = is192 ? m192 : m128;
-        const int n0 = has128 ? ((ti == 0) ? nG : (ti == 1) ? nV : (ti == 2) ? nK : nQ)
-                              : (grpA ? (ti == 0 ? nG : nV) : (ti == 0 ? nK : nQ));
+        int n0;
+        if (!is3R) {
+          n0 = has128 ? ((ti == 0) ? nG : (ti == 1) ? nV : (ti == 2) ? nK : nQ)
+                      : (grpA ? (ti == 0 ? nG : nV) : (ti == 0 ? nK : nQ));
+        } else if (grpA) {
+          n0 = (ti == 0) ? nG : (ti == 1) ? nV : (sl < 11 ? nQ : nK);
+        } else {
+          n0 = has128 ? ((ti == 0) ? (sl < 11 ? nG : nV) : (ti == 1) ? nK : nQ)
+                      : ((ti == 0) ? nK : nQ);
+        }
         const int sb = is192 ? SB192 : SB128;
         if (ti == 0) {
           mbar_expect(full + 0, sb);
@@ -3111,14 +3122,16 @@ f16TileStrip192_128WsPersistK(const __grid_constant__ std::conditional_t<QG8, Qk
         }
       }
     } else if (has128) {
+      const int n128 = is3R ? 1 : 2;
       if (cw == 2) {
         if (grpA) return;
-        u += 2 * nch;
+        u += n128 * nch;
       } else {
 #pragma unroll 1
-        for (int ti = 0; ti < 2; ++ti) {
-          const int nCol = ti ? nB : nA;
-          const bool hasNext = (ti == 0) ? true : !grpA;
+        for (int ti = 0; ti < n128; ++ti) {
+          const int stTi = is3R ? (grpA ? (sl < 11 ? 1 : 0) : (sl < 11 ? 0 : 1)) : ti;
+          const int nCol = stTi ? nB : nA;
+          const bool hasNext = is3R ? !grpA : ((ti == 0) ? true : !grpA);
           {
             const int s0 = u % ST, p0 = (u / ST) & 1; ++u;
             mbar_wait(full + s0, p0);
@@ -3152,7 +3165,7 @@ f16TileStrip192_128WsPersistK(const __grid_constant__ std::conditional_t<QG8, Qk
               if (cw == 0 || hasNext) qkvBarArr256(nxtBar2);
               wgmma_wait<0>();
               if (lane == 0) { if (cw == 0) mbar_arrive_cnt(empty + s1, 2); else mbar_arrive(empty + s1); }
-              qkvStripStoreH<QG8>(p, accH, m128, nCol, ph, ti, cw, wiw, g, tig);
+              qkvStripStoreH<QG8>(p, accH, m128, nCol, ph, stTi, cw, wiw, g, tig);
               if (hasNext) qkvBarSync256(myBar);
             }
           }
@@ -3184,16 +3197,19 @@ inline void launchF16Tile256Persist(const half* x, const half* wKMajor, half* ou
   static const bool f16Pp = !(getenv("AF3_F16_PP") && !atoi(getenv("AF3_F16_PP")));
   static const bool p256Hacc = !(getenv("AF3_F16_P256_HACC") && !atoi(getenv("AF3_F16_P256_HACC")));
   static const bool qkv1400Strip = !(getenv("AF3_QKV16_1400") && !atoi(getenv("AF3_QKV16_1400")));
+  static const int qkv512Strip = getenv("AF3_QKV16_512") ? atoi(getenv("AF3_QKV16_512")) : 2;
   if constexpr (ST == 4 && KFIX == 768) {
-    if (qkv1400Strip && p256Hacc && f16Pp && qLastEnv && sms >= 132 && perm32 && N == 3072 && K == 768 && M > 6720 && M <= 7040 && dgHaccOn(M, N)) {
+    const bool is640 = qkv1400Strip && M > 6720 && M <= 7040;
+    const bool is512 = (qkv512Strip > 0) && M > 5184 && M <= 5632;
+    if ((is640 || is512) && p256Hacc && f16Pp && qLastEnv && sms >= 132 && perm32 && N == 3072 && K == 768 && dgHaccOn(M, N)) {
       constexpr int smem3 = 4 * (192 * BK * 2 + 256 * BK * 2) + 128;
       static_assert(smem3 <= 232448, "f16TileStrip192_128WsPersistK smem");
       QkvStrip16P ps{};
       makeMap2D(&ps.tmX96, CU_TENSOR_MAP_DATA_TYPE_FLOAT16, x,       K, M, (size_t)K * 2, BK, 96);
       makeMap2D(&ps.tmX64, CU_TENSOR_MAP_DATA_TYPE_FLOAT16, x,       K, M, (size_t)K * 2, BK, 64);
       makeMap2D(&ps.tmW,   CU_TENSOR_MAP_DATA_TYPE_FLOAT16, wKMajor, K, N, (size_t)K * 2, BK, 128);
-      ps.out = out; ps.M = M; ps.N = N; ps.K = K | (dTrim16(2) << 16); ps.liveM = p.liveM;
-      if (q8 && g8) {
+      ps.out = out; ps.M = M; ps.N = N; ps.K = is640 ? (K | (dTrim16(2) << 16)) : K; ps.liveM = p.liveM;
+      if (q8 && g8 && (!is512 || qkv512Strip >= 2)) {
         QkvStrip16Qg8P psq{};
         psq.tmX96 = ps.tmX96; psq.tmX64 = ps.tmX64; psq.tmW = ps.tmW;
         psq.out = ps.out; psq.M = ps.M; psq.N = ps.N; psq.K = ps.K; psq.liveM = ps.liveM;
