@@ -880,12 +880,19 @@ static int foldMain(int argc, char** argv) {
   if (pass0Check && M.has("batch.isLigand")) { const int* lg = M.i("batch.isLigand"); for (int i = 0; i < t.n && !hasLigand; ++i) hasLigand = lg[i] != 0; }
   // (claude #836: the 16-bit K shift's small value for this fold. AF3_KSHIFT16_LIG=1: the token classes are not looked at)
   static const bool kshiftByToken = !(getenv("AF3_KSHIFT16_LIG") && atoi(getenv("AF3_KSHIFT16_LIG")));
-  fl90::KSHIFT_SMALL = false;
   static const bool kshiftDrop = !(getenv("AF3_KSHIFT16_DROP") && !atoi(getenv("AF3_KSHIFT16_DROP")));
-  if (kshiftByToken) for (const char* k : { "batch.isLigand", "batch.isDna", "batch.isRna", "batch.isModified" })
-    if (M.has(k)) { const int* v = M.i(k); for (int i = 0; i < t.n && !fl90::KSHIFT_SMALL; ++i) fl90::KSHIFT_SMALL = v[i] != 0; }
+  bool nonStandard = false;            // (any ligand, DNA, RNA or modified token: a fact of the job, read once, whatever the switches say)
+  for (const char* k : { "batch.isLigand", "batch.isDna", "batch.isRna", "batch.isModified" })
+    if (M.has(k)) { const int* v = M.i(k); for (int i = 0; i < t.n && !nonStandard; ++i) nonStandard = v[i] != 0; }
+  fl90::KSHIFT_SMALL = kshiftByToken && nonStandard;
+  // (#848's looks - block 17 of pass 0, and the flag behind it - for every job with such a token, not only a ligand: a modified residue, DNA or
+  // RNA leaves the softmax's range in the same block (7ygl, 7uyn: three of three, Fable's print builds), and the whole trunk ran again in FP32:
+  // 7uyn 6.4 -> 2.7 s. Not for every job: +1.9 ms at 200 tokens, and block 17 cannot fuse with its neighbour while it is looked at.
+  // AF3_PV_LOOK_TOK=0: ligands only, as before)
+  static const bool lookTokOn = !(getenv("AF3_PV_LOOK_TOK") && !atoi(getenv("AF3_PV_LOOK_TOK")));
+  const bool lookTok = pass0Check && (lookTokOn ? nonStandard : hasLigand);
   // (a protein job under the large shift is looked at after pass 0 too: its overflow is then one pass thrown away, not the trunk)
-  const bool earlyLook = hasLigand || (pass0Check && kshiftDrop && gout90::kShiftBigWindow(t.n));
+  const bool earlyLook = lookTok || (pass0Check && kshiftDrop && gout90::kShiftBigWindow(t.n));
   // (...and after every replayed pass. AF3_PV_ROLL=0: only pass 0 and the end of the trunk)
   static const bool rollOn = !(getenv("AF3_PV_ROLL") && !atoi(getenv("AF3_PV_ROLL")));
   const bool rollLook = rollOn && earlyLook;
@@ -1552,10 +1559,10 @@ static int foldMain(int argc, char** argv) {
         // either way). AF3_CAP1=0: off)
         static const bool cap1 = !(getenv("AF3_CAP1") && !atoi(getenv("AF3_CAP1")));
         if (cap1) SCRATCH_ASKED.clear();
-        // (#848: AF3_PV_BLK=<block>, -1 off. A job with a ligand, first attempt of the trunk only)
+        // (#848: AF3_PV_BLK=<block>, -1 off. A job with a non-standard token, first attempt of the trunk only)
         static const int blkEnv = getenv("AF3_PV_BLK") ? atoi(getenv("AF3_PV_BLK")) : 17;
         fl90::PV_BLK_REDONE = fl90::PV_BLK_SAFE >= 0;     // (an earlier seed's hit: the block starts in the safe forms, no look)
-        fl90::PV_BLK_LOOK = (fl90::PV_BLK_SAFE < 0 && hasLigand && fast && earlyLook && !trunkRedo && !pvRedo && trunkRedoAllowed()) ? blkEnv : -1;
+        fl90::PV_BLK_LOOK = (fl90::PV_BLK_SAFE < 0 && lookTok && fast && earlyLook && !trunkRedo && !pvRedo && trunkRedoAllowed()) ? blkEnv : -1;
         fl90::spPassReset();
         if (fast) runTrunk<half>(t, trunkOracle ? seam : none); else runTrunk<float>(t, trunkOracle ? seam : none);
         fl90::PV_BLK_LOOK = -1;
