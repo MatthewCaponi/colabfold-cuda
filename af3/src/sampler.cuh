@@ -1702,7 +1702,7 @@ inline std::vector<float> sample(int steps, const std::vector<uint64_t>& seeds, 
       DN_SCALED_GIVEN = nullptr; DEC_RAW_UPD = false;
       const DecFuseLnInfo fuseLn = DEC_FUSE_LN;
       DEC_FUSE_LN = DecFuseLnInfo{};
-      if (orbitStride || fuseLn.orbitUsed) {
+      if (fuseLn.orbitUsed || fuseLn.orbitStride) {      // (used, or a request neither taken nor declined: the latter is an error)
         if (!fuseLn.orbitUsed || orbitStride != 4 || fuseLn.orbitStride != orbitStride) {
           fprintf(stderr, "invalid ORBIT decoder handoff (requested %d, got %d, used %d)\n",
                   orbitStride, fuseLn.orbitStride, (int)fuseLn.orbitUsed);

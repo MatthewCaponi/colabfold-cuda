@@ -575,18 +575,19 @@ inline void runLn(float* act, const half* y, const float* gate, const float* sca
         p.act = nullptr;
         if (didSkipAct32) *didSkipAct32 = true;
       }
-      auto orbitSelect = [&](bool two, bool e8) {
+      // (the plain kernel where this call is not the form the fused epilogue has: orbitDec.launched stays false and the decoder takes its own tail)
+      auto orbitSelect = [&](bool two, bool e8, auto plainK) {
         const auto& d = orbitDec;
-        if (!useCond16 || !useAct16In || useAct16Out || !useG306b || act16Out || !act ||
-            up || out || !roundOut || !d.dst || !d.mask || !d.scale || !d.wp ||
-            d.stride != 4 || d.launched || FUSEQ.armed ||
+        if (!useCond16 || !useAct16In || useAct16Out || !useG306b || act16Out || !act || up || out || !roundOut || FUSEQ.armed)
+          return plainK;
+        if (!d.dst || !d.mask || !d.scale || !d.wp || d.stride != 4 || d.launched ||
             ((uintptr_t)d.dst & 15u) != 0) noKernel("orbitDecoder inputs");
         p.orbitUpd = d.dst;
         p.orbitMask = d.mask;
         p.orbitScale = d.scale;
         p.orbitOffset = d.offset;
         p.orbitWp = d.wp;
-        auto instance = orbitDecoderSel(d.stride, two, e8);
+        decltype(plainK) instance = orbitDecoderSel(d.stride, two, e8);
         if (!instance.fn) noKernel("orbitDecoderSel");
         CK(instance.err);
         orbitDec.launched = true;
@@ -656,7 +657,7 @@ inline void runLn(float* act, const half* y, const float* gate, const float* sca
           }
           auto k8 = useAct16In ? (useAct16Out ? atomFfn90Ln2K_(true, true, true,  true,  true) : atomFfn90Ln2K_(true, true, true,  false, true))
                                : (useAct16Out ? atomFfn90Ln2K_(true, true, false, true,  true) : atomFfn90Ln2K_(true, true, false, false, true));
-          if (orbitDec.stride) k8 = orbitSelect(true, true);
+          if (orbitDec.stride) k8 = orbitSelect(true, true, k8);
           if (pdl64 && !fresh8) pdlLaunch(k8.fn, dim3(grid), dim3(k8.threads), (size_t)k8.smem, p);
           else k8.fn<<<grid, k8.threads, k8.smem, STREAM>>>(p);
           return;
@@ -705,7 +706,7 @@ inline void runLn(float* act, const half* y, const float* gate, const float* sca
                               : (useAct16Out ? atomFfn90Ln2K_(true, true,  false, true)  : atomFfn90Ln2K_(true, true,  false, false)))
                 : (useAct16In ? (useAct16Out ? atomFfn90Ln2K_(true, false, true,  true)  : atomFfn90Ln2K_(true, false, true,  false))
                               : (useAct16Out ? atomFfn90Ln2K_(true, false, false, true)  : atomFfn90Ln2K_(true, false, false, false)));
-        if (orbitDec.stride) k2 = orbitSelect(true, false);
+        if (orbitDec.stride) k2 = orbitSelect(true, false, k2);
         if (pdl64 && !fresh) pdlLaunch(k2.fn, dim3(grid), dim3(k2.threads), (size_t)k2.smem, p);
         else k2.fn<<<grid, k2.threads, k2.smem, STREAM>>>(p);
         return;
@@ -731,7 +732,7 @@ inline void runLn(float* act, const half* y, const float* gate, const float* sca
         FUSEQ.f = FUSEQ.a; FUSEQ.f.A = A; FUSEQ.f.q1 = q1; FUSEQ.f.route = 1; FUSEQ.f.eps = eps; FUSEQ.f.out8 = false; FUSEQ.armed = false; FUSEQ.done = true; FUSEQ.age = 0;
         return;
       }
-      if (orbitDec.stride) k = orbitSelect(false, false);
+      if (orbitDec.stride) k = orbitSelect(false, false, k);
       if (pdl64 && !fresh) pdlLaunch(k.fn, dim3(grid), dim3(k.threads), (size_t)k.smem, p);
       else k.fn<<<grid, k.threads, k.smem, STREAM>>>(p);
       return;

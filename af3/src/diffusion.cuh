@@ -7000,12 +7000,13 @@ inline float* atomDecoder(const float* tokenAct, const EncoderOut& enc, const De
       half* qgF = scratch<half>("ab.qgkv", 2 * qRows * 2 * 128);
       affn90::fuseArm(Wh(nb + ".qProjection"), d.blocks[b + 1].qScSh16, d.blocks[b + 1].kScSh16, qgF, qgF + qRows * 2 * 128, actState);
     }
-    const bool emitOrbit = last && DEC_FUSE_LN.orbitStride != 0;
+    // (the sampler asks for the fused epilogue, this loop decides: the bf16 chain is off at atom row counts without a five-sample form
+    //  and in a redo with FP32 accumulators. Declined = orbitStride 0, orbitUsed false, and the tail below runs as it did before)
+    const bool emitOrbit = last && DEC_FUSE_LN.orbitStride != 0 && DEC_RAW_UPD && DEC_FUSE_LN.request && ATOM_HALF && C == 128 && !part &&
+                           !st.noResidual && NS == 5 && prevAct16 && orbitUpd &&
+                           lenW(Dd + ".atomFeaturesToPositionUpdate") == (size_t)C * 3;
+    if (last && !emitOrbit) DEC_FUSE_LN.orbitStride = 0;
     if (emitOrbit) {
-      if (!DEC_RAW_UPD || !DEC_FUSE_LN.request || !ATOM_HALF || C != 128 || part ||
-          st.noResidual || NS != 5 || !prevAct16 || !orbitUpd ||
-          lenW(Dd + ".atomFeaturesToPositionUpdate") != (size_t)C * 3)
-        affn90::noKernel("orbitDecoder final block");
       affn90::orbitDec = {orbitUpd, enc.qMask, W(Dd + ".atomFeaturesLayerNormScale"),
                          Wopt(Dd + ".atomFeaturesLayerNormOffset"), W(Dd + ".atomFeaturesToPositionUpdate"),
                          DEC_FUSE_LN.orbitStride, false};
@@ -7023,11 +7024,15 @@ inline float* atomDecoder(const float* tokenAct, const EncoderOut& enc, const De
     prevFolded = folded;
     prevAct16 = wroteAct16;
     if (emitOrbit) {
-      if (!folded || !affn90::orbitDec.launched) affn90::noKernel("orbitDecoder fell back");
+      const bool launched = affn90::orbitDec.launched;
       affn90::orbitDec = {};
-      DEC_FUSE_LN.orbitUsed = true;
-      DEC_FUSE_LN.fused = true;
-      return orbitUpd;
+      if (launched) {
+        if (!folded) affn90::noKernel("orbitDecoder launched outside a folded block");
+        DEC_FUSE_LN.orbitUsed = true;
+        DEC_FUSE_LN.fused = true;
+        return orbitUpd;
+      }
+      DEC_FUSE_LN.orbitStride = 0;
     }
   }
   if (lenW(Dd + ".atomFeaturesToPositionUpdate") != (size_t)C * 3) { fprintf(stderr, "decoder: position update is not C x 3\n"); lfExit(1); }
