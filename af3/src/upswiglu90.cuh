@@ -3667,9 +3667,14 @@ struct UpStrip16P {
   half* out;
   int T, Hd, K, strips, stripH;
 };
-template <int ST, int KFIX = 768>
+struct UpStrip16GenP {
+  CUtensorMap tmX96, tmX64, tmW;
+  half* out;
+  int T, Hd, K, strips, stripH, k192, k128;
+};
+template <int ST, int KFIX = 768, bool GEN = false>
 __global__ void __launch_bounds__(512, 1)
-upSwigluF16_Strip192_128WsPersistK(const __grid_constant__ UpStrip16P p) {
+upSwigluF16_Strip192_128WsPersistK(const __grid_constant__ std::conditional_t<GEN, UpStrip16GenP, UpStrip16P> p) {
 #if defined(__CUDA_ARCH_FEAT_SM90_ALL)
   constexpr int BM = 192, BN = 256, BK = 64, HALF = 128;
   constexpr int AB = BM * BK * 2, AB128 = 128 * BK * 2, BB = BN * BK * 2;
@@ -3687,9 +3692,21 @@ upSwigluF16_Strip192_128WsPersistK(const __grid_constant__ UpStrip16P p) {
   const int nt = b / p.strips, strip = b - nt * p.strips;
   const int mBase = strip * p.stripH, n0 = nt * BN, c0 = nt * HALF;
   if (mBase >= p.T) return;
-  const bool hasT1 = (mBase + 192) < p.T;
-  const bool hasT2 = (mBase + 384) < p.T;
-  const bool hasT3 = (p.stripH > 512) && ((mBase + 512) < p.T);
+  int m128Base, nT192, nT128;
+  if constexpr (GEN) {
+    m128Base = mBase + p.k192 * 192;
+    const int rem192 = (p.T - mBase + 191) / 192;
+    nT192 = (rem192 < p.k192) ? rem192 : p.k192;
+    const int rem128 = (m128Base < p.T) ? ((p.T - m128Base + 127) / 128) : 0;
+    nT128 = (rem128 < p.k128) ? rem128 : p.k128;
+  } else {
+    m128Base = mBase + 384;
+    const bool hasT1 = (mBase + 192) < p.T;
+    const bool hasT2 = (mBase + 384) < p.T;
+    const bool hasT3 = (p.stripH > 512) && ((mBase + 512) < p.T);
+    nT192 = hasT1 ? 2 : 1;
+    nT128 = hasT2 ? (hasT3 ? 2 : 1) : 0;
+  }
 
   if (tid == 0) {
     asm volatile("prefetch.tensormap [%0];\n prefetch.tensormap [%1];\n prefetch.tensormap [%2];\n"
@@ -3754,10 +3771,17 @@ upSwigluF16_Strip192_128WsPersistK(const __grid_constant__ UpStrip16P p) {
           }
         }
       };
-      produceTile(true, mBase + 0);
-      if (hasT1) produceTile(true,  mBase + 192);
-      if (hasT2) produceTile(false, mBase + 384);
-      if (hasT3) produceTile(false, mBase + 512);
+      if constexpr (GEN) {
+#pragma unroll 1
+        for (int ti = 0; ti < nT192; ++ti) produceTile(true, mBase + ti * 192);
+#pragma unroll 1
+        for (int ti = 0; ti < nT128; ++ti) produceTile(false, m128Base + ti * 128);
+      } else {
+        produceTile(true, mBase + 0);
+        if (nT192 > 1) produceTile(true,  mBase + 192);
+        if (nT128 > 0) produceTile(false, mBase + 384);
+        if (nT128 > 1) produceTile(false, mBase + 512);
+      }
     }
     return;
   }
@@ -3812,11 +3836,10 @@ upSwigluF16_Strip192_128WsPersistK(const __grid_constant__ UpStrip16P p) {
   if (cw != 0) pp_bar_sync(myBar, 256);
   int u = 0;
   const int nPairs = nch >> 1;
-  const int nT192 = hasT1 ? 2 : 1;
 
   for (int ti = 0; ti < nT192; ++ti) {
     const bool more192 = (ti + 1 < nT192);
-    const bool hasNext = more192 || hasT2;
+    const bool hasNext = more192 || (nT128 > 0);
     const int m0 = mBase + ti * 192;
     uint32_t accH[64];
     auto pairBody3 = [&](auto sdTag, const int pr) {
@@ -3844,7 +3867,7 @@ upSwigluF16_Strip192_128WsPersistK(const __grid_constant__ UpStrip16P p) {
     pairBody3(std::integral_constant<int, 0>{}, 0);
     for (int pr = 1; pr < nPairs; ++pr) pairBody3(std::integral_constant<int, 1>{}, pr);
   }
-  if (cw == 2 || !hasT2) return;
+  if (cw == 2 || nT128 == 0) return;
 
   const int nxtBar2 = (cw == 0) ? 2 : 1;
   auto arrEmpty2 = [&](int s) {
@@ -3853,10 +3876,9 @@ upSwigluF16_Strip192_128WsPersistK(const __grid_constant__ UpStrip16P p) {
       else         mbar_arrive(empty + s);
     }
   };
-  const int nT128 = hasT3 ? 2 : 1;
   for (int ti = 0; ti < nT128; ++ti) {
-    const bool hasNext = (ti == 0) && hasT3;
-    const int m0 = mBase + 384 + ti * 128;
+    const bool hasNext = (ti + 1 < nT128);
+    const int m0 = m128Base + ti * 128;
     uint32_t accH[64];
     auto pairBody2 = [&](auto sdTag, const int pr) {
       const int s0 = u % ST, p0 = (u / ST) & 1; ++u;
@@ -4898,9 +4920,11 @@ inline void launch2Wg256F16(const half* x, const half* w, half* out, int T, int 
     if constexpr (KFIX == 768) {
       static const bool up1400Strip = !(getenv("AF3_UP16_1400") && !atoi(getenv("AF3_UP16_1400")));
       static const bool up512Strip = !(getenv("AF3_UP16_512") && !atoi(getenv("AF3_UP16_512")));
+      static const bool upGenStrip = !(getenv("AF3_UP16_GEN") && !atoi(getenv("AF3_UP16_GEN")));
       const int strips = sms / 12;
       const bool is640 = up1400Strip && Hd == 1536 && w256 == 5 && strips >= 11 && T > 6720 && T <= strips * 640;
       const bool is512 = up512Strip && Hd == 1536 && w256 == 4 && strips >= 11 && T <= strips * 512;
+      const bool isGen = upGenStrip && Hd == 1536 && w256 >= 6 && strips >= 11 && T > 7040;
       if (is640 || is512) {
         constexpr int smem3 = 4 * (192 * BK * 2 + 256 * BK * 2) + 128;
         static_assert(smem3 <= 232448, "upSwigluF16_Strip192_128WsPersistK smem");
@@ -4910,9 +4934,26 @@ inline void launch2Wg256F16(const half* x, const half* w, half* out, int T, int 
         makeMap2D128F16(&ps.tmW,   w, 2 * Hd, K, 128, BK);
         ps.out = out; ps.T = T; ps.Hd = Hd; ps.K = K; ps.strips = strips; ps.stripH = is640 ? 640 : 512;
         static LF_TLS bool as = false;
-        if (!as) { CK(cudaFuncSetAttribute(upSwigluF16_Strip192_128WsPersistK<4, 768>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem3)); as = true; }
+        if (!as) { CK(cudaFuncSetAttribute(upSwigluF16_Strip192_128WsPersistK<4, 768, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem3)); as = true; }
         if (is640) ps.K |= dTrim16(4) << 16;
-        pdlLaunch(upSwigluF16_Strip192_128WsPersistK<4, 768>, dim3((unsigned)(strips * 12)), dim3(512), smem3, ps);
+        pdlLaunch(upSwigluF16_Strip192_128WsPersistK<4, 768, false>, dim3((unsigned)(strips * 12)), dim3(512), smem3, ps);
+        return;
+      }
+      if (isGen) {
+        constexpr int smem3 = 4 * (192 * BK * 2 + 256 * BK * 2) + 128;
+        static_assert(smem3 <= 232448, "upSwigluF16_Strip192_128WsPersistK gen smem");
+        UpStrip16GenP ps{};
+        makeMap2D128F16(&ps.tmX96, x, T, K, 96, BK);
+        makeMap2D128F16(&ps.tmX64, x, T, K, 64, BK);
+        makeMap2D128F16(&ps.tmW,   w, 2 * Hd, K, 128, BK);
+        const int S = (T + strips - 1) / strips;
+        const int R = (S + 191) / 192;
+        ps.k128 = std::min(R, (192 * R - S) / 64);
+        ps.k192 = R - ps.k128;
+        ps.out = out; ps.T = T; ps.Hd = Hd; ps.K = K; ps.strips = strips; ps.stripH = ps.k192 * 192 + ps.k128 * 128;
+        static LF_TLS bool asg = false;
+        if (!asg) { CK(cudaFuncSetAttribute(upSwigluF16_Strip192_128WsPersistK<4, 768, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem3)); asg = true; }
+        pdlLaunch(upSwigluF16_Strip192_128WsPersistK<4, 768, true>, dim3((unsigned)(strips * 12)), dim3(512), smem3, ps);
         return;
       }
     }

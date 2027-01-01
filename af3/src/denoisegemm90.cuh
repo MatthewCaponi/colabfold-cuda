@@ -2897,6 +2897,18 @@ struct QkvStrip16Qg8P {
   uint8_t* q8;
   uint8_t* g8;
 };
+struct QkvStrip16GenP {
+  CUtensorMap tmX96, tmX64, tmW;
+  half* out;
+  int M, N, K, liveM, strips, stripH, k192, k128;
+};
+struct QkvStrip16GenQg8P {
+  CUtensorMap tmX96, tmX64, tmW;
+  half* out;
+  int M, N, K, liveM, strips, stripH, k192, k128;
+  uint8_t* q8;
+  uint8_t* g8;
+};
 #if defined(__CUDA_ARCH_FEAT_SM90_ALL)
 template <int SD>
 __device__ __forceinline__ void qkvStripIssueH(uint32_t (&acc)[64], uint32_t sA_u, uint32_t sB_u, int s) {
@@ -2910,12 +2922,12 @@ __device__ __forceinline__ void qkvStripIssueH(uint32_t (&acc)[64], uint32_t sA_
   wgmma_f16h_n256<1> (acc, da + 6ull, db + 6ull);
   wgmma_commit();
 }
-template <bool QG8 = false, typename P>
+template <bool QG8 = false, bool GEN = false, typename P>
 __device__ __forceinline__ void qkvStripStoreH(const P& p, const uint32_t (&acc)[64],
                                                int m0, int n0, int ph, int ti, int cw, int wiw, int g, int tig) {
   const int r0 = m0 + cw * 64 + wiw * 16 + g, r1 = r0 + 8;
-  const bool isG = (ph == 0 && ti == 0);
-  const bool isQ = (ph == 1 && ti == 1);
+  const bool isG = GEN ? (n0 >= 2304) : (ph == 0 && ti == 0);
+  const bool isQ = GEN ? (n0 < 768)   : (ph == 1 && ti == 1);
 #pragma unroll
   for (int side = 0; side < 2; ++side) {
     const int row = side ? r1 : r0, o = side ? 1 : 0;
@@ -2938,9 +2950,9 @@ __device__ __forceinline__ void qkvStripStoreH(const P& p, const uint32_t (&acc)
 __device__ __forceinline__ void qkvBarSync256(int id) { __syncwarp(); asm volatile("barrier.cta.sync %0, 256;\n" :: "r"(id) : "memory"); }
 __device__ __forceinline__ void qkvBarArr256(int id) { __syncwarp(); asm volatile("barrier.cta.arrive %0, 256;\n" :: "r"(id) : "memory"); }
 #endif
-template <int ST, int KFIX = 768, bool QG8 = false>
+template <int ST, int KFIX = 768, bool QG8 = false, bool GEN = false>
 __global__ void __launch_bounds__(512, 1)
-f16TileStrip192_128WsPersistK(const __grid_constant__ std::conditional_t<QG8, QkvStrip16Qg8P, QkvStrip16P> p) {
+f16TileStrip192_128WsPersistK(const __grid_constant__ std::conditional_t<GEN, std::conditional_t<QG8, QkvStrip16GenQg8P, QkvStrip16GenP>, std::conditional_t<QG8, QkvStrip16Qg8P, QkvStrip16P>> p) {
 #if defined(__CUDA_ARCH_FEAT_SM90_ALL)
   constexpr int BM = 192, BN = 256, BK = 64;
   constexpr int AB = BM * BK * 2, AB128 = 128 * BK * 2, BB = BN * BK * 2;
@@ -2954,14 +2966,33 @@ f16TileStrip192_128WsPersistK(const __grid_constant__ std::conditional_t<QG8, Qk
   const int tid = threadIdx.x, wg_all = __shfl_sync(~0u, tid >> 7, 0), lane = tid & 31;
   const int nch = KFIX > 0 ? (KFIX >> 6) : (p.K >> 6);
   const int b = (int)blockIdx.x;
-  const bool grpA = (b < 66);
-  const int bi = grpA ? b : (b - 66);
-  const int col3 = bi / 22, sl = bi - col3 * 22;
-  const bool is3R = (p.M <= 5632);
-  const int sl128 = is3R ? (sl < 11 ? sl : sl - 11) : sl;
-  const int m192 = sl * 192, m128 = 4224 + sl128 * 128;
-  const int nG = (11 - col3) * BN, nV = (8 - col3) * BN, nK = (5 - col3) * BN, nQ = (2 - col3) * BN;
-  const bool has128 = (m128 < p.M);
+  int mBase = 0, m128Base = 0, nT192 = 2, nT128 = 0, nGen = 0;
+  bool grpA = false, is3R = false, has128 = false;
+  int sl = 0, m192 = 0, m128 = 0, nG = 0, nV = 0, nK = 0, nQ = 0;
+  if constexpr (GEN) {
+    const int nt = b / p.strips, strip = b - nt * p.strips;
+    mBase = strip * p.stripH;
+    if (mBase >= p.M) return;
+    m128Base = mBase + p.k192 * 192;
+    const int rem192 = (p.M - mBase + 191) / 192;
+    nT192 = (rem192 < p.k192) ? rem192 : p.k192;
+    const int rem128 = (m128Base < p.M) ? ((p.M - m128Base + 127) / 128) : 0;
+    nT128 = (rem128 < p.k128) ? rem128 : p.k128;
+    nGen = nt * BN;
+    grpA = true;
+    has128 = (nT128 > 0);
+  } else {
+    grpA = (b < 66);
+    const int bi = grpA ? b : (b - 66);
+    const int col3 = bi / 22;
+    sl = bi - col3 * 22;
+    is3R = (p.M <= 5632);
+    const int sl128 = is3R ? (sl < 11 ? sl : sl - 11) : sl;
+    m192 = sl * 192; m128 = 4224 + sl128 * 128;
+    nG = (11 - col3) * BN; nV = (8 - col3) * BN; nK = (5 - col3) * BN; nQ = (2 - col3) * BN;
+    has128 = (m128 < p.M);
+    nT128 = is3R ? 1 : 2;
+  }
 
   if (tid == 0) {
     asm volatile("prefetch.tensormap [%0];\n prefetch.tensormap [%1];\n prefetch.tensormap [%2];\n"
@@ -2978,14 +3009,17 @@ f16TileStrip192_128WsPersistK(const __grid_constant__ std::conditional_t<QG8, Qk
     asm volatile("{ .reg .pred p; elect.sync _|p, 0xffffffff; selp.u32 %0, 1, 0, p; }\n" : "=r"(el));
     if (el) {
       int u = 0;
-      const int n128 = is3R ? 1 : 2;
-      const int nT = has128 ? (2 + n128) : 2;
+      const int n192 = GEN ? nT192 : 2;
+      const int n128 = nT128;
+      const int nT = has128 ? (n192 + n128) : n192;
 #pragma unroll 1
       for (int ti = 0; ti < nT; ++ti) {
-        const bool is192 = grpA ? (ti < 2) : (!has128 || ti >= n128);
-        const int m0 = is192 ? m192 : m128;
+        const bool is192 = grpA ? (ti < n192) : (!has128 || ti >= n128);
+        const int m0 = GEN ? (is192 ? (mBase + ti * 192) : (m128Base + (ti - n192) * 128)) : (is192 ? m192 : m128);
         int n0;
-        if (!is3R) {
+        if constexpr (GEN) {
+          n0 = nGen;
+        } else if (!is3R) {
           n0 = has128 ? ((ti == 0) ? nG : (ti == 1) ? nV : (ti == 2) ? nK : nQ)
                       : (grpA ? (ti == 0 ? nG : nV) : (ti == 0 ? nK : nQ));
         } else if (grpA) {
@@ -3078,11 +3112,14 @@ f16TileStrip192_128WsPersistK(const __grid_constant__ std::conditional_t<QG8, Qk
     const int nA = (ph == 0) ? nG : nK;
     const int nB = (ph == 0) ? nV : nQ;
     if (do192) {
+      const int n192 = GEN ? nT192 : 2;
 #pragma unroll 1
-      for (int ti = 0; ti < 2; ++ti) {
-        const int nCol = ti ? nB : nA;
-        const bool hasNext = (ti == 0) ? true : (grpA && has128);
-        const bool waitCw2 = (ti == 0);
+      for (int ti = 0; ti < n192; ++ti) {
+        const int nCol = GEN ? nGen : (ti ? nB : nA);
+        const int m0 = GEN ? (mBase + ti * 192) : m192;
+        const bool more192 = (ti + 1 < n192);
+        const bool hasNext = more192 ? true : (grpA && has128);
+        const bool waitCw2 = more192;
         {
           const int s0 = u % ST, p0 = (u / ST) & 1; ++u;
           mbar_wait(full + s0, p0);
@@ -3116,22 +3153,23 @@ f16TileStrip192_128WsPersistK(const __grid_constant__ std::conditional_t<QG8, Qk
             if (cw < 2 || hasNext) qkvBarArr256(nxtBar3);
             wgmma_wait<0>();
             if (lane == 0) mbar_arrive(empty + s1);
-            qkvStripStoreH<QG8>(p, accH, m192, nCol, ph, ti, cw, wiw, g, tig);
+            qkvStripStoreH<QG8, GEN>(p, accH, m0, nCol, ph, ti, cw, wiw, g, tig);
             if (hasNext && (waitCw2 || cw < 2)) qkvBarSync256(myBar);
           }
         }
       }
     } else if (has128) {
-      const int n128 = is3R ? 1 : 2;
+      const int n128 = nT128;
       if (cw == 2) {
         if (grpA) return;
         u += n128 * nch;
       } else {
 #pragma unroll 1
         for (int ti = 0; ti < n128; ++ti) {
-          const int stTi = is3R ? (grpA ? (sl < 11 ? 1 : 0) : (sl < 11 ? 0 : 1)) : ti;
-          const int nCol = stTi ? nB : nA;
-          const bool hasNext = is3R ? !grpA : ((ti == 0) ? true : !grpA);
+          const int stTi = (!GEN && is3R) ? (grpA ? (sl < 11 ? 1 : 0) : (sl < 11 ? 0 : 1)) : ti;
+          const int nCol = GEN ? nGen : (stTi ? nB : nA);
+          const int m0 = GEN ? (m128Base + ti * 128) : m128;
+          const bool hasNext = GEN ? (ti + 1 < n128) : (is3R ? !grpA : ((ti == 0) ? true : !grpA));
           {
             const int s0 = u % ST, p0 = (u / ST) & 1; ++u;
             mbar_wait(full + s0, p0);
@@ -3165,7 +3203,7 @@ f16TileStrip192_128WsPersistK(const __grid_constant__ std::conditional_t<QG8, Qk
               if (cw == 0 || hasNext) qkvBarArr256(nxtBar2);
               wgmma_wait<0>();
               if (lane == 0) { if (cw == 0) mbar_arrive_cnt(empty + s1, 2); else mbar_arrive(empty + s1); }
-              qkvStripStoreH<QG8>(p, accH, m128, nCol, ph, stTi, cw, wiw, g, tig);
+              qkvStripStoreH<QG8, GEN>(p, accH, m0, nCol, ph, stTi, cw, wiw, g, tig);
               if (hasNext) qkvBarSync256(myBar);
             }
           }
@@ -3198,9 +3236,11 @@ inline void launchF16Tile256Persist(const half* x, const half* wKMajor, half* ou
   static const bool p256Hacc = !(getenv("AF3_F16_P256_HACC") && !atoi(getenv("AF3_F16_P256_HACC")));
   static const bool qkv1400Strip = !(getenv("AF3_QKV16_1400") && !atoi(getenv("AF3_QKV16_1400")));
   static const int qkv512Strip = getenv("AF3_QKV16_512") ? atoi(getenv("AF3_QKV16_512")) : 2;
+  static const bool qkvGenStrip = !(getenv("AF3_QKV16_GEN") && !atoi(getenv("AF3_QKV16_GEN")));
   if constexpr (ST == 4 && KFIX == 768) {
     const bool is640 = qkv1400Strip && M > 6720 && M <= 7040;
     const bool is512 = (qkv512Strip > 0) && M > 5184 && M <= 5632;
+    const bool isGen = qkvGenStrip && M > 7040;
     if ((is640 || is512) && p256Hacc && f16Pp && qLastEnv && sms >= 132 && perm32 && N == 3072 && K == 768 && dgHaccOn(M, N)) {
       constexpr int smem3 = 4 * (192 * BK * 2 + 256 * BK * 2) + 128;
       static_assert(smem3 <= 232448, "f16TileStrip192_128WsPersistK smem");
@@ -3215,14 +3255,46 @@ inline void launchF16Tile256Persist(const half* x, const half* wKMajor, half* ou
         psq.out = ps.out; psq.M = ps.M; psq.N = ps.N; psq.K = ps.K; psq.liveM = ps.liveM;
         psq.q8 = q8; psq.g8 = g8;
         static LF_TLS bool asQg = false;
-        if (!asQg) { CK(cudaFuncSetAttribute(f16TileStrip192_128WsPersistK<4, 768, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem3)); asQg = true; }
-        pdlLaunch(f16TileStrip192_128WsPersistK<4, 768, true>, dim3(132), dim3(512), smem3, psq);
+        if (!asQg) { CK(cudaFuncSetAttribute(f16TileStrip192_128WsPersistK<4, 768, true, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem3)); asQg = true; }
+        pdlLaunch(f16TileStrip192_128WsPersistK<4, 768, true, false>, dim3(132), dim3(512), smem3, psq);
         if (didQg8) *didQg8 = true;
         return;
       }
       static LF_TLS bool as = false;
-      if (!as) { CK(cudaFuncSetAttribute(f16TileStrip192_128WsPersistK<4, 768>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem3)); as = true; }
-      pdlLaunch(f16TileStrip192_128WsPersistK<4, 768>, dim3(132), dim3(512), smem3, ps);
+      if (!as) { CK(cudaFuncSetAttribute(f16TileStrip192_128WsPersistK<4, 768, false, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem3)); as = true; }
+      pdlLaunch(f16TileStrip192_128WsPersistK<4, 768, false, false>, dim3(132), dim3(512), smem3, ps);
+      return;
+    }
+    if (isGen && p256Hacc && f16Pp && qLastEnv && sms >= 132 && perm32 && N == 3072 && K == 768 && dgHaccOn(M, N)) {
+      constexpr int smem3 = 4 * (192 * BK * 2 + 256 * BK * 2) + 128;
+      static_assert(smem3 <= 232448, "f16TileStrip192_128WsPersistK gen smem");
+      const int strips = sms / 12;
+      const int S = (M + strips - 1) / strips;
+      const int R = (S + 191) / 192;
+      const int k128 = std::min(R, (192 * R - S) / 64);
+      const int k192 = R - k128;
+      const int stripH = k192 * 192 + k128 * 128;
+      QkvStrip16GenP ps{};
+      makeMap2D(&ps.tmX96, CU_TENSOR_MAP_DATA_TYPE_FLOAT16, x,       K, M, (size_t)K * 2, BK, 96);
+      makeMap2D(&ps.tmX64, CU_TENSOR_MAP_DATA_TYPE_FLOAT16, x,       K, M, (size_t)K * 2, BK, 64);
+      makeMap2D(&ps.tmW,   CU_TENSOR_MAP_DATA_TYPE_FLOAT16, wKMajor, K, N, (size_t)K * 2, BK, 128);
+      ps.out = out; ps.M = M; ps.N = N; ps.K = K; ps.liveM = p.liveM;
+      ps.strips = strips; ps.stripH = stripH; ps.k192 = k192; ps.k128 = k128;
+      if (q8 && g8) {
+        QkvStrip16GenQg8P psq{};
+        psq.tmX96 = ps.tmX96; psq.tmX64 = ps.tmX64; psq.tmW = ps.tmW;
+        psq.out = ps.out; psq.M = ps.M; psq.N = ps.N; psq.K = ps.K; psq.liveM = ps.liveM;
+        psq.strips = strips; psq.stripH = stripH; psq.k192 = k192; psq.k128 = k128;
+        psq.q8 = q8; psq.g8 = g8;
+        static LF_TLS bool asQgG = false;
+        if (!asQgG) { CK(cudaFuncSetAttribute(f16TileStrip192_128WsPersistK<4, 768, true, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem3)); asQgG = true; }
+        pdlLaunch(f16TileStrip192_128WsPersistK<4, 768, true, true>, dim3((unsigned)(strips * 12)), dim3(512), smem3, psq);
+        if (didQg8) *didQg8 = true;
+        return;
+      }
+      static LF_TLS bool asG = false;
+      if (!asG) { CK(cudaFuncSetAttribute(f16TileStrip192_128WsPersistK<4, 768, false, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem3)); asG = true; }
+      pdlLaunch(f16TileStrip192_128WsPersistK<4, 768, false, true>, dim3((unsigned)(strips * 12)), dim3(512), smem3, ps);
       return;
     }
   }
