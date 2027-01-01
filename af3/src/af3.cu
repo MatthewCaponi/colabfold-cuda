@@ -2931,7 +2931,7 @@ static int foldMain(int argc, char** argv) {
            trunkMs, passesRun, G > 1 ? (" x " + std::to_string(G) + " trunks").c_str() : "", diffMs, steps, samples,
            seedList.size() > 1 ? (" x " + std::to_string(seedList.size()) + " seeds").c_str() : "", confMs, ms(foldStart, f3),
            pvRedone ? " (pv-redo: includes a run thrown away)" : "");
-    if (profiling) prof::stop(40);
+    if (profiling) prof::stop(getenv("AF3_ORBIT_AGG_TRACE") ? 4096 : 40);
     }
     destroyDiffusionGraphs(df);
     df.preSingle = df.preSnProj = nullptr;

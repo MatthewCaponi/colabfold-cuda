@@ -4286,6 +4286,8 @@ f16Tile192x256_3WgZeroYK(const __grid_constant__ F16N256P p) {
 #endif
 }
 
+#include "orbit_proj.cuh"
+
 template <int ST, int KFIX>
 __global__ void __launch_bounds__(384, 1)
 f16Tile192x256_3WgZeroYFinK(const __grid_constant__ F16N256P p) {

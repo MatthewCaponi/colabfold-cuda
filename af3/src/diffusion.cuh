@@ -3394,6 +3394,111 @@ __global__ void __launch_bounds__(96, 8) aggregateGatherLnHK8(const half* __rest
     *(uint4*)((half*)lnOut + (size_t)r * 768 + c) = o8;
   }
 }
+
+template <bool FIXED, bool E8, bool ACT_F16 = false>
+__global__ void __launch_bounds__(96, 8) orbitGatherLnK(const half* __restrict__ projected,
+                  const float* __restrict__ sums, const int4* __restrict__ spans,
+                  float* __restrict__ out, int tokens, const float* __restrict__ snProj,
+                  __nv_bfloat16* __restrict__ out16, const half* __restrict__ scale, const half* __restrict__ shift, int lds,
+                  void* __restrict__ lnOut, float e8) {
+  constexpr bool RAW = false;
+  __shared__ float2 red3[3];
+  const unsigned tok = blockIdx.x, token = blockIdx.y * (unsigned)tokens + tok;
+  constexpr unsigned cp8 = 96;
+  const unsigned c8 = threadIdx.x;
+  const int4 spn = __ldg(spans + token);
+  const float count = (float)spn.w;
+  float4 a0 = make_float4(0.f, 0.f, 0.f, 0.f), a1 = a0;
+  if (snProj) {
+    const float4* sp = reinterpret_cast<const float4*>(snProj) + (size_t)tok * (cp8 << 1) + (c8 << 1);
+    a0 = __ldg(sp); a1 = __ldg(sp + 1);
+  }
+  PDL_WAIT();
+  PDL_TRIGGER();
+  float4 sum0, sum1;
+  if (FIXED && spn.z) {
+    // The two blocks wrote disjoint pieces. Reproduce the original slot order.
+    sum0 = sum1 = make_float4(0.f, 0.f, 0.f, 0.f);
+    const uint4* proj8 = reinterpret_cast<const uint4*>(projected) + (size_t)spn.x * cp8 + c8;
+    for (int a = 0; a < spn.y; ++a) {
+      const uint4 u = __ldg(proj8 + (size_t)a * cp8);
+      const float2 f0 = __half22float2(*reinterpret_cast<const __half2*>(&u.x));
+      const float2 f1 = __half22float2(*reinterpret_cast<const __half2*>(&u.y));
+      const float2 f2 = __half22float2(*reinterpret_cast<const __half2*>(&u.z));
+      const float2 f3 = __half22float2(*reinterpret_cast<const __half2*>(&u.w));
+      sum0.x += fmaxf(f0.x, 0.f); sum0.y += fmaxf(f0.y, 0.f); sum0.z += fmaxf(f1.x, 0.f); sum0.w += fmaxf(f1.y, 0.f);
+      sum1.x += fmaxf(f2.x, 0.f); sum1.y += fmaxf(f2.y, 0.f); sum1.z += fmaxf(f3.x, 0.f); sum1.w += fmaxf(f3.y, 0.f);
+    }
+  } else {
+    const float4* pair = reinterpret_cast<const float4*>(sums) + (size_t)token * 192 + c8 * 2;
+    sum0 = __ldg(pair);
+    sum1 = __ldg(pair + 1);
+  }
+  float4 x0 = count > 0.f ? make_float4(sum0.x / count, sum0.y / count, sum0.z / count, sum0.w / count) : make_float4(0.f, 0.f, 0.f, 0.f);
+  float4 x1 = count > 0.f ? make_float4(sum1.x / count, sum1.y / count, sum1.z / count, sum1.w / count) : make_float4(0.f, 0.f, 0.f, 0.f);
+  if (snProj) {
+    x0.x += a0.x; x0.y += a0.y; x0.z += a0.z; x0.w += a0.w;
+    x1.x += a1.x; x1.y += a1.y; x1.z += a1.z; x1.w += a1.w;
+  }
+  if (out) {
+    float4* dst = reinterpret_cast<float4*>(out) + (size_t)token * (cp8 << 1) + (c8 << 1);
+    dst[0] = x0; dst[1] = x1;
+  }
+  if (out16) {
+    uint4 u;
+    if constexpr (ACT_F16) {
+      const __half2 h0 = __floats2half2_rn(x0.x * 0.015625f, x0.y * 0.015625f);
+      const __half2 h1 = __floats2half2_rn(x0.z * 0.015625f, x0.w * 0.015625f);
+      const __half2 h2 = __floats2half2_rn(x1.x * 0.015625f, x1.y * 0.015625f);
+      const __half2 h3 = __floats2half2_rn(x1.z * 0.015625f, x1.w * 0.015625f);
+      u.x = *reinterpret_cast<const uint32_t*>(&h0); u.y = *reinterpret_cast<const uint32_t*>(&h1);
+      u.z = *reinterpret_cast<const uint32_t*>(&h2); u.w = *reinterpret_cast<const uint32_t*>(&h3);
+    } else {
+      const __nv_bfloat162 b0 = __floats2bfloat162_rn(x0.x, x0.y), b1 = __floats2bfloat162_rn(x0.z, x0.w);
+      const __nv_bfloat162 b2 = __floats2bfloat162_rn(x1.x, x1.y), b3 = __floats2bfloat162_rn(x1.z, x1.w);
+      u.x = *reinterpret_cast<const uint32_t*>(&b0); u.y = *reinterpret_cast<const uint32_t*>(&b1);
+      u.z = *reinterpret_cast<const uint32_t*>(&b2); u.w = *reinterpret_cast<const uint32_t*>(&b3);
+    }
+    reinterpret_cast<uint4*>(out16)[(size_t)token * cp8 + c8] = u;
+  }
+  // the block-0 LN: gatedAddAdaLnVecK's NW == 6 half path, y = null, r = token, pr = tok, c = 8 c8
+  { const unsigned long long oN = LF_DT_OFF[0], oR = LF_DT_OFF[1];
+    if (oN | oR) { scale += oN; shift += oN; } }
+  const unsigned r = token, pr = tok;
+  const int c = (int)c8 * 8;
+  uint4 sc8 = __ldg(reinterpret_cast<const uint4*>(scale + (size_t)pr * lds + c));
+  uint4 sh8 = __ldg(reinterpret_cast<const uint4*>(shift + (size_t)pr * lds + c));
+  float s = (x0.x + x0.y + x0.z + x0.w) + (x1.x + x1.y + x1.z + x1.w);
+  float ss = (x0.x * x0.x + x0.y * x0.y + x0.z * x0.z + x0.w * x0.w) +
+             (x1.x * x1.x + x1.y * x1.y + x1.z * x1.z + x1.w * x1.w);
+  for (int o = 16; o; o >>= 1) { s += __shfl_xor_sync(~0u, s, o); ss += __shfl_xor_sync(~0u, ss, o); }
+  if ((threadIdx.x & 31) == 0) red3[threadIdx.x >> 5] = make_float2(s, ss);
+  const half2* sc2 = (const half2*)&sc8; const half2* sh2 = (const half2*)&sh8;
+  float2 sc0 = __half22float2(sc2[0]), sc1 = __half22float2(sc2[1]), sc2_ = __half22float2(sc2[2]), sc3 = __half22float2(sc2[3]);
+  float2 sh0 = __half22float2(sh2[0]), sh1 = __half22float2(sh2[1]), sh2_ = __half22float2(sh2[2]), sh3 = __half22float2(sh2[3]);
+  auto adaH = [](float v) { return RAW ? v : sigmH(v); };
+  sc0 = make_float2(adaH(sc0.x), adaH(sc0.y)); sc1 = make_float2(adaH(sc1.x), adaH(sc1.y));
+  sc2_ = make_float2(adaH(sc2_.x), adaH(sc2_.y)); sc3 = make_float2(adaH(sc3.x), adaH(sc3.y));
+  __syncthreads();
+  float2 r0 = red3[0], r1 = red3[1], r2 = red3[2];
+  float invC = 1.f / 768.f, mean = (r0.x + r1.x + r2.x) * invC;
+  float inv = rsqrtf(fmaxf((r0.y + r1.y + r2.y) * invC - mean * mean, 0.f) + ADA_EPS);
+  float n0x = (x0.x - mean) * inv, n0y = (x0.y - mean) * inv, n0z = (x0.z - mean) * inv, n0w = (x0.w - mean) * inv;
+  float n1x = (x1.x - mean) * inv, n1y = (x1.y - mean) * inv, n1z = (x1.z - mean) * inv, n1w = (x1.w - mean) * inv;
+  if constexpr (E8) {
+    auto q2 = [&](float a, float b) { const __nv_fp8x2_e4m3 e(make_float2(a * e8, b * e8)); return (uint32_t)(*reinterpret_cast<const uint16_t*>(&e)); };
+    const uint32_t lo = q2(sc0.x * n0x + sh0.x, sc0.y * n0y + sh0.y) | (q2(sc1.x * n0z + sh1.x, sc1.y * n0w + sh1.y) << 16);
+    const uint32_t hi = q2(sc2_.x * n1x + sh2_.x, sc2_.y * n1y + sh2_.y) | (q2(sc3.x * n1z + sh3.x, sc3.y * n1w + sh3.y) << 16);
+    *(uint2*)((uint8_t*)lnOut + (size_t)r * 768 + c) = make_uint2(lo, hi);
+  } else {
+    uint4 o8; half2* o2 = (half2*)&o8;
+    o2[0] = __floats2half2_rn(sc0.x * n0x + sh0.x, sc0.y * n0y + sh0.y);
+    o2[1] = __floats2half2_rn(sc1.x * n0z + sh1.x, sc1.y * n0w + sh1.y);
+    o2[2] = __floats2half2_rn(sc2_.x * n1x + sh2_.x, sc2_.y * n1y + sh2_.y);
+    o2[3] = __floats2half2_rn(sc3.x * n1z + sh3.x, sc3.y * n1w + sh3.y);
+    *(uint4*)((half*)lnOut + (size_t)r * 768 + c) = o8;
+  }
+}
 struct DtLnEnv {
   const float* modelKey = nullptr;
   int n = 0, ns = 0;
@@ -3422,7 +3527,7 @@ inline LF_TLS bool ENC_ACT32_SKIPPED = false;
 // #545a1 (fable 12-21): the encoder's aggregation projection X[rows x 128] W[128 x 768] -> f16 as PDL 192x256 tiles
 // (f16Tile192x256_3WgZeroYK, f32 accumulation, k in order 16 a product: the bits of cuBLAS's own 128x192 tile) in place of
 // cuBLAS's plain launch: one wave at 200 tokens where cuBLAS has two, and the next kernel's PDL preload. AF3_AGG_PROJ=0: cuBLAS
-inline bool aggProjLaunch(const half* x, half* out, size_t rows, int K, int N, const std::string& w) {
+inline bool aggProjLaunch(const half* x, half* out, size_t rows, int K, int N, const std::string& w, const OrbitAgg& oa) {
   static const bool on = !(getenv("AF3_AGG_PROJ") && !atoi(getenv("AF3_AGG_PROJ")));
   if (!on || !hopperKernels() || !pdlOn() || K != 128 || N != 768 || rows == 0 || rows > (size_t)1 << 28 ||
       lenW(w) != (size_t)K * N) return false;
@@ -3439,13 +3544,29 @@ inline bool aggProjLaunch(const half* x, half* out, size_t rows, int K, int N, c
   //  preloads them before its wait; so only the captured steps, whose pack is a cache hit or a synced side-stream launch, use PDL)
   cudaStreamCaptureStatus cap = cudaStreamCaptureStatusNone;
   CK(cudaStreamIsCapturing(STREAM, &cap));
+  if (oa.mode) {
+    static LF_TLS bool orbitAttr[3]{};
+    auto k = oa.mode == 2 ? dgemm90::orbitProjK<true> : dgemm90::orbitProjK<false>;
+    if (!orbitAttr[oa.mode]) {
+      CK(cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));
+      orbitAttr[oa.mode] = true;
+    }
+    const dim3 tiles((unsigned)oa.plan.ntiles, 3);
+    if (getenv("AF3_ORBIT_AGG_TRACE"))
+      fprintf(stderr, "[ORBIT_AGG] mode=%d rows=%d tiles=%d split=%d capture=%d\n",
+              oa.mode, M, oa.plan.ntiles, oa.plan.split, (int)cap);
+    if (cap == cudaStreamCaptureStatusNone)
+      k<<<tiles, 384, smem, STREAM>>>(p, oa.plan.tiles, oa.plan.spans, oa.sums);
+    else pdlLaunch(k, tiles, dim3(384), smem, p, oa.plan.tiles, oa.plan.spans, oa.sums);
+    return true;
+  }
   const dim3 grid((unsigned)p.mTiles, (unsigned)(N / BN));
   if (cap == cudaStreamCaptureStatusNone) dgemm90::f16Tile192x256_3WgZeroYK<2, 128><<<grid, 384, smem, STREAM>>>(p);
   else pdlLaunch((dgemm90::f16Tile192x256_3WgZeroYK<2, 128>), grid, dim3(384), smem, p);
   return true;
 }
 inline bool aggLnLaunch(dim3 grid, dim3 block, const half* projected, const int* idx, const float* gmask, const float* atomMask,
-                        float* out, int tokens, int dense, int Cp, size_t q1, const float* snProj, __nv_bfloat16* out16) {
+                        float* out, int tokens, int dense, int Cp, size_t q1, const float* snProj, __nv_bfloat16* out16, const OrbitAgg& oa) {
   const DtLnPlan p = DT_LN_PLAN;
   if (!p.valid || Cp != 768 || block.x != 96u || p.n != (size_t)grid.x * grid.y * 768) return false;
   const bool f16 = (out16 != nullptr) && ENC_ACT16_F16_ARM;
@@ -3455,7 +3576,16 @@ inline bool aggLnLaunch(dim3 grid, dim3 block, const half* projected, const int*
                          ENC_ACT16 == out16 && ENC_ACT16_N == p.n && ENC_ACT16_IS_F16 == f16 &&
                          p.env == currentDtLnEnv(tokens, true);
   float* outArg = skipAct32 ? nullptr : out;
-  if (p.e8 > 0.f) {
+  if (oa.mode) {
+    auto run = [&](auto tag) {
+      constexpr bool FIXED = decltype(tag)::value;
+      auto kl = p.e8 > 0.f ? (f16 ? orbitGatherLnK<FIXED, true, true> : orbitGatherLnK<FIXED, true, false>)
+                          : (f16 ? orbitGatherLnK<FIXED, false, true> : orbitGatherLnK<FIXED, false, false>);
+      pdlLaunch(kl, grid, block, 0, projected, static_cast<const float*>(oa.sums), oa.plan.spans,
+                outArg, tokens, snProj, out16, p.scale, p.shift, p.lds, p.out, p.e8);
+    };
+    if (oa.mode == 2) run(std::true_type{}); else run(std::false_type{});
+  } else if (p.e8 > 0.f) {
     auto kl = f16 ? aggregateGatherLnHK8<true, true> : aggregateGatherLnHK8<true, false>;
     pdlLaunch(kl, grid, block, 0, projected, idx, gmask, atomMask, outArg, tokens, dense, Cp, q1, snProj, out16,
               p.scale, p.shift, p.lds, p.out, p.e8);
