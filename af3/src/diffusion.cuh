@@ -5702,7 +5702,7 @@ void diffusionTransformer(float* act, const float* cond, const float* mask, int 
             //  AF3_QKVG8_M4W=0: V^T there too)
             static const bool m4Wave = !(getenv("AF3_QKVG8_M4W") && !atoi(getenv("AF3_QKVG8_M4W")));
             const bool qk8Vt = qkvg8 && (qkvg8Mode == 4 || qkvg8Mode == 6) && vtTaken && (((uintptr_t)at(qkvg, 4 * Wd)) & 15) == 0 && dgemm90::perm32On()
-                               && !(m4Wave && q8m192 * 12 <= q8sms && q8m192 * 16 > q8sms);
+                               && (!(m4Wave && q8m192 * 12 <= q8sms && q8m192 * 16 > q8sms) || tk90::tok7wgExtTakes(n, NS, heads));
             constexpr float QK8_S = 0.45632783f;       // sqrt(log2(e) / sqrt(48)) = 0.4563278345: in Q and in K
             auto allocQk8 = [&]() -> uint8_t* {
               const size_t qkBytes = prows * 2048;
@@ -5774,8 +5774,8 @@ void diffusionTransformer(float* act, const float* cond, const float* mask, int 
                 if (q8Mode == 4)       // (no f16 tile: e4m3 tiles over w8's [q | k] and gate columns, V^T; x16 and wkm16 are not read)
                 {
                   // (=6: [q | k] e4m3 into qk8; the 16 bytes after each head's 48 are zero from the buffer's first use on;
-                  //  n >= 577 excludes tok90R3_pv8tK at 400 even when AF3_QKVG8_M4W=0)
-                  if (qkvg8Mode == 6 && heads == 16 && D == 48 && n >= 577) qk8 = allocQk8();
+                  //  n >= 577 or tok7wgExtTakes excludes tok90R3_pv8tK at 400 even when AF3_QKVG8_M4W=0)
+                  if (qkvg8Mode == 6 && heads == 16 && D == 48 && (n >= 577 || tk90::tok7wgExtTakes(n, NS, heads))) qk8 = allocQk8();
                   static const int qkExpandEnvG = getenv("AF3_QK8_EXPAND") ? atoi(getenv("AF3_QK8_EXPAND")) : 0;
                   static const int vtExpandEnvG = getenv("AF3_VT8_EXPAND") ? atoi(getenv("AF3_VT8_EXPAND")) : 0;
                   if (qk8 && useO8 && qkExpandEnvG == 0 && vtExpandEnvG == 0 && !shardedQ

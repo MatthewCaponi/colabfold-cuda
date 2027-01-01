@@ -8081,7 +8081,8 @@ inline bool launchMixXaWRes(const uint8_t* x8, int xRows, const uint8_t* w8, int
   if ((((uintptr_t)qk8 | (uintptr_t)g8 | (uintptr_t)x8 | (uintptr_t)w8 | (uintptr_t)wv8) & 15) != 0) return false;
   const int sms = smCount();
   if (sms < 112) return false;
-  if (mode < 2 && (M + 191) / 192 < 16) return false;
+  static const int xaMinTiles = getenv("AF3_QKV_XA_MINT") ? atoi(getenv("AF3_QKV_XA_MINT")) : 7;
+  if (mode < 2 && (M + 191) / 192 < xaMinTiles) return false;
   const int krows = samples * ntok, nT64 = (ntok + 63) / 64;
   const bool vtCont = (ntok % 16) == 0;
   const int U = (M + 63) / 64, UV = vtCont ? (krows + 63) / 64 : samples * nT64;

@@ -96,6 +96,23 @@ inline bool tokR4E8On() {
 inline int tokR4B8Bits() { static const int v = getenv("AF3_TOK_R4_B8") ? atoi(getenv("AF3_TOK_R4_B8")) : 3; return v > 0 ? v : 0; }
 inline bool tokR4B8On() { return (tokR4B8Bits() & 1) != 0; }
 inline bool tokR4B8LongOn() { return (tokR4B8Bits() & 2) != 0; }
+// Unified 1-wave 128-CTA tok90_7wg600[_pv8t]K extension for QT=5..9 (257..576, excl. 385..400).
+// AF3_TOK_7WG_EXT: 0=off, 1=401..576 (QT 7..9), 2=257..384 + 401..576 (QT 5..9). Level-2 only.
+inline int tok7wgExtEnv() { static const int v = getenv("AF3_TOK_7WG_EXT") ? atoi(getenv("AF3_TOK_7WG_EXT")) : 2; return v; }
+inline bool tok2x2Env();
+inline bool tok7wg600Env();
+inline bool vt8_7wgOn();
+inline bool tok7wgExtTakes(int n, int samples, int heads) {
+#ifdef LF_EF2_BUILD
+  (void)n; (void)samples; (void)heads;
+  return false;
+#else
+  const int ext = tok7wgExtEnv();
+  if (ext <= 0 || !lfmath::allowApprox2() || fl90::PV_HACC_OFF || fl90::PV_HACC_HOLD) return false;
+  if (samples != 5 || heads != 16 || tokDeviceSms() < 128 || !tok7wg600Env() || !tok2x2Env()) return false;
+  return (n >= 401 && n <= 576) || (ext >= 2 && n >= 257 && n <= 384);
+#endif
+}
 inline bool tokB8Takes(int n, int heads) {
 #ifdef LF_EF2_BUILD
   (void)n; (void)heads;
@@ -103,6 +120,7 @@ inline bool tokB8Takes(int n, int heads) {
 #else
   if (heads == 16 && n >= 193 && n <= 208 && (tokR4E8On() || tokR4B8On()) && tokDeviceSms() >= 128) return true;
   if (heads == 16 && n >= 209 && n <= 256 && tokR4B8LongOn() && tokDeviceSms() >= 128) return true;
+  if (tok7wgExtTakes(n, 5, heads) && vt8_7wgOn()) return true;
   if (heads != 16 || n < 385 || n > tokMaxN()) return false;
   const int qt = (n + BQ - 1) / BQ, last = n - (qt - 1) * BQ;
   if ((n <= 400) || qt == 10 || qt == 13 || qt == 16 || qt == 19 || qt == 22) return true;
@@ -126,6 +144,7 @@ inline bool tok16B8Takes(int n, int heads) {
 #else
   if (heads == 16 && n >= 193 && n <= 208 && tok16B8Env() && tok16R4B8On() && tokDeviceSms() >= 128) return true;
   if (heads == 16 && n >= 209 && n <= 256 && tok16B8Env() && tok16R4B8LongOn() && tokDeviceSms() >= 128) return true;
+  if (tok16B8Env() && tok7wgExtTakes(n, 5, heads)) return true;
   if (!tok16B8Env() || heads != 16 || n < 385 || n > tokMaxN() || tokDeviceSms() < 128) return false;
   if (n <= 400) return true;
   const int qt = (n + BQ - 1) / BQ;
@@ -204,7 +223,7 @@ inline bool tokPvHaccEnv()  { static const bool v = !(getenv("AF3_TOK_PV_HACC") 
 inline bool tok192aEnv()    { static const bool v = !(getenv("AF3_TOK_192A") && !atoi(getenv("AF3_TOK_192A"))); return v; }
 inline int  tok2x2PipeEnv() { static const int  v = getenv("AF3_TOK_2X2_PIPE") ? atoi(getenv("AF3_TOK_2X2_PIPE")) : 1; return v; }
 inline bool tokUse2x2(int n, int heads, size_t rows, int sms) {
-  return tok2x2Env() && sms >= 114 && rows == 5 && heads == 16 && n >= 577;
+  return tok2x2Env() && sms >= 114 && rows == 5 && heads == 16 && (n >= 577 || tok7wgExtTakes(n, (int)rows, heads));
 }
 inline bool tokUseR3_400(int n, int heads, size_t rows, int sms) {
   return tokR3Env() && tokR3_400Env() && sms >= 132 && rows == 5 && heads == 16 && n >= 385 && n <= 400;
@@ -336,7 +355,7 @@ inline bool vt8Takes(int n, int samples, int heads) {
   if (!vt8On) return false;
   if (n >= 641)
     return tokUse2x2(n, heads, (size_t)samples, sms) && tokPvHaccEnv() && tok192aEnv() && tok2x2PipeEnv() >= 1;
-  if (n >= 577 && n <= 640)
+  if ((n >= 577 && n <= 640) || tok7wgExtTakes(n, samples, heads))
     return vt8_7wgOn() && sms >= 128 && tok7wg600Env() && tokUse2x2(n, heads, (size_t)samples, sms) && tokPvHaccEnv() && tok192aEnv() && tok2x2PipeEnv() >= 1;
   if (n >= 385 && n <= 400 && (n % 16) == 0)
     return vt8R3On() && tokUseR3_400(n, heads, (size_t)samples, sms) && tokS192ShortOn();
@@ -350,10 +369,10 @@ inline bool g8Takes(int n, int samples, int heads) {
   return false;
 #else
   if (!tokG8Env() || !tokH2EpiOn() || !vt8Takes(n, samples, heads)) return false;
-  if (samples != 5 || heads != 16 || n < 577 || n > tokMaxN()) return false;
+  if (samples != 5 || heads != 16 || (n < 577 && !tok7wgExtTakes(n, samples, heads)) || n > tokMaxN()) return false;
   const int sms = tokDeviceSms();
   const int QT = (n + BQ - 1) / BQ, last = n - (QT - 1) * BQ;
-  if (QT == 10 && sms >= 128 && tok7wg600Env() && vt8_7wgOn()) return true;
+  if ((QT == 10 || tok7wgExtTakes(n, samples, heads)) && sms >= 128 && tok7wg600Env() && vt8_7wgOn()) return true;
   if (tok469Env() > 0 && tok5s3qEnv() > 0 && QT == 19 && sms >= 132) return true;
   const bool genB8G8 = tok5s3qGenEnv() > 0 && tok5s3qB8G8Env();
   const bool qtGenW4 = genB8G8 && tok5s3qW4Env() > 0 && (QT == 11 || QT == 12 || QT == 14 || QT == 15);
@@ -1082,7 +1101,7 @@ inline void run2x2(const half* qkvg, const half* bias, int stride, half* out, in
       TOK90_G8_RAN = true;
     };
     static const int tokQt11_7wg = getenv("AF3_TOK_QT11_7WG") ? atoi(getenv("AF3_TOK_QT11_7WG")) : 1;
-    if ((QT == 10 || (QT == 11 && tokQt11_7wg > 0 && rows == 5 && heads == 16 && useQk8 && canB8 && pv.e8 > 0.f)) && sms >= 128 && tok7wg600Env() && vt8_7wgOn() && (!useQk8 || pv.e8 > 0.f)) {
+    if ((QT == 10 || tok7wgExtTakes(n, (int)rows, heads) || (QT == 11 && tokQt11_7wg > 0 && rows == 5 && heads == 16 && useQk8 && canB8 && pv.e8 > 0.f)) && sms >= 128 && tok7wg600Env() && vt8_7wgOn() && (!useQk8 || pv.e8 > 0.f)) {
       if (canB8) { setB8Map(); if (canG8) setG8Map(); }
       auto tokSpAllocMask = [&](const half* bKey, int nLen, int nHeads, cudaStreamCaptureStatus cap) -> uint32_t* {
         struct SpEnt { const half* k; int n; uint32_t* v; };
@@ -1421,7 +1440,7 @@ inline void run2x2(const half* qkvg, const half* bias, int stride, half* out, in
                      { 64u, 64u, 1u }, CU_TENSOR_MAP_SWIZZLE_64B, tokBL2p(n));
   };
   static const bool tok7wg600 = !(getenv("AF3_TOK_7WG_600") && !atoi(getenv("AF3_TOK_7WG_600")));
-  if (tok7wg600 && rows == 5 && heads == 16 && QT == 10 && sms >= 128) {
+  if (tok7wg600 && rows == 5 && heads == 16 && (QT == 10 || tok7wgExtTakes(n, (int)rows, heads)) && sms >= 128) {
     R2TailParams p7{};
     static_cast<Params&>(p7) = p;
     p7.items = 128; p7.qkvg = qkvg;
