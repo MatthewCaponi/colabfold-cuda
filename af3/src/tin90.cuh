@@ -1744,6 +1744,24 @@ inline bool edge513() {
   static const int env = getenv("AF3_TIN_EDGE513") ? atoi(getenv("AF3_TIN_EDGE513")) : -1;
   return env >= 0 ? env != 0 : !lfmath::allowApprox2();
 }
+// (fable 01-01, length generality: the same for the window at 257..268 tokens, which "kept the edge form unmeasured" (see
+// the E8 note in run()). A length map found it: 268 -> 269 tokens made the 8a2 trunk 3 pct CHEAPER. With the window off those
+// twelve lengths run what 269 and up (and 321.., 385..) run at the same short tails: the fused toutgTin90K8H + the whole-row
+// E8 tin form. GH200, 8a2 warm R10 S5 T200, mirrored, trunk ms: 257 170.1 -> 165.8 (-2.6 pct), 264 173.2 -> 168.3 (-2.9),
+// 268 178.5 -> 172.4 (-3.4); 256 and 269 equal bytes and time; 16-bit equal bytes (the window is 8-bit only). Bytes change
+// at the twelve lengths to the arithmetic of their neighbours; C-alpha lDDT against the crystal over 80 paired folds
+// (257 259 260 261 264 268, 8-24 seeds): .9495 -> .9486, difference -.0009 +- .0013. AF3_TIN_EDGE257=1 / 0 forces it
+// either way; plain and --approx=1 keep the window, as edge513. Unlike 513..528 this window never depended on AF3_TIN_FAST,
+// so AF3_TIN_FAST=0 keeps it at every level, as before: see edgeWindow.)
+inline bool edge257() {
+  static const int env = getenv("AF3_TIN_EDGE257") ? atoi(getenv("AF3_TIN_EDGE257")) : -1;
+  return env >= 0 ? env != 0 : !lfmath::allowApprox2();
+}
+// (one predicate for the three sites that ask it - run() below and the two FUSE_TIN8 arming sites in pairtrack.cuh: the
+// lengths whose triangle-in projection keeps the f16 edge-tile form. The callers keep their own plane / SM / E8 conditions.)
+inline bool edgeWindow(int n, bool tinFast) {
+  return (n >= 193 && n <= 207) || ((edge257() || !tinFast) && n >= 257 && n <= 268) || (tinFast && edge513() && n >= 513 && n <= 528);
+}
 struct I8Out { const float *a = nullptr, *b = nullptr; bool ran = false, able = false; };      // (the caller arms a and b; ran: this launch wrote int8; able (fable): this launch came through the path that holds the int8 instance)
 inline LF_TLS I8Out I8OUT;
 inline bool tinE8On() {     // (8-bit --approx; AF3_TIN_E8=0 off; a group run again after a half-accumulator overflow runs without)
@@ -1813,7 +1831,7 @@ inline bool run(bool pair16, const float* pair, const float* mask, const float* 
     const bool e8EH = e8EhEnv && !e8Edge && skipRows && sms >= 114 && L < Lp && Lp <= (L / 64) * 64 + 32 && L >= 193 && L <= 207 &&
         tin8HaccEnv && tin3 && tinSwz && tinFold && !packedW && tinE8On();
     const bool useEdge8 = e8EH || (skipRows && sms >= 114 && L < Lp && Lp <= (L / 64) * 64 + 32 &&
-        ((L >= 193 && L <= 207) || (L >= 257 && L <= 268) || (tinFast && edge513() && L >= 513 && L <= 528)) &&
+        edgeWindow(L, tinFast) &&
         !(L <= 207 && !e8Edge && tin8HaccEnv && tin3 && tinSwz && tinFold && !packedW && tinE8On()));
     const bool useTin8Hacc = tin8HaccEnv && tin3 && tinSwz && tinFold && !packedW && (!useEdge8 || e8EH);
     p.mw = tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_FLOAT16,
