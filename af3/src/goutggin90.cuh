@@ -316,7 +316,7 @@ inline bool runGinColOnly8(const float* pair, const float* gmQ, const float* btQ
   fl90::Q_COMPACT = true; fl90::Q_PACKED = qPk;
   static const int sms = [] { int dev, s; CK(cudaGetDevice(&dev)); CK(cudaDeviceGetAttribute(&s, cudaDevAttrMultiProcessorCount, dev)); return s; }();
   const bool pdl = (trunkPdlMask(true, n) & (1 << 4)) && pdlNow();
-  if (!colGrid && !p.lmKvDst && n4 == n && sms == 132) {
+  if (!colGrid && !p.lmKvDst && (n4 == n || fl90::splist::orbit::anyLen()) && sms == 132) {     // (#2101)
     p.orbitLive = fl90::splist::orbit::bind(n, true);
     if (p.orbitLive) {
       p.orbitK = tc5a::map3(CU_TENSOR_MAP_DATA_TYPE_UINT32, buf,

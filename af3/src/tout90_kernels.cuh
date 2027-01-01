@@ -1608,7 +1608,11 @@ __global__ void __launch_bounds__(384, 1) toutGinBoth90K_16_3WG(const __grid_con
       if constexpr (SEL && !SH) {
         const int u = j0 + 4 * (wiw >> 1) + 8 * (lane >> 2) + (lane & 3);
         const int ktB = i >> 6;
+#if defined(LF_ORBIT_V2) && LF_ORBIT_V2
+        colBallot = __ballot_sync(0xffffffffu, u < ((p.L + 3) & ~3) && ((p.orbitColLive[u] >> ktB) & 1u));     // (#2101: heads 1..3 of the last partial row group)
+#else
         colBallot = __ballot_sync(0xffffffffu, u < p.L && ((p.orbitColLive[u] >> ktB) & 1u));
+#endif
       }
       wgFence(); chainRS128h_tgb(acc, ax, wrLo[0], dhi); wgCommit(); wgWait0(); tgb_fenceR32(acc);
       const uint32_t sRow = (uint32_t)(16 * wiw + (lane & 15));

@@ -2308,7 +2308,18 @@ inline Kern choose(const Params& p, const Fns& f, int grid) {     // the list ke
 // current worker just like the balanced-list planner. Never mutate a reader.
 namespace orbit {
 constexpr int pitch = 1408, workers = 132;
-static_assert(pitch <= SP_LIST_MAX_ROWS && workers <= SP_LIST_MAX_G);
+static_assert(pitch <= SP_LIST_MAX_ROWS && (pitch & 3) == 0 && workers <= SP_LIST_MAX_G);
+// (#2101, ANaka: lengths in 600..1,408 that are not a multiple of 8. Opt-in build LF_ORBIT_V2=1; there AF3_ORBIT_ANY_LEN=0 restores the
+//  multiple-of-8 rule. The masks then cover the rows [0, L4), L4 = n rounded up to 4: the padding rows of the last group carry list items)
+inline bool anyLen() {
+#if defined(LF_ORBIT_V2) && LF_ORBIT_V2
+  static const bool v = !(getenv("AF3_ORBIT_ANY_LEN") && atoi(getenv("AF3_ORBIT_ANY_LEN")) == 0);
+  return v;
+#else
+  return false;
+#endif
+}
+inline bool eligibleLen(int n) { return n >= 600 && n <= pitch && (anyLen() || (n & 7) == 0); }
 inline bool enabled() {
   static const bool v = !(getenv("AF3_ORBIT_SELECTIVE") && atoi(getenv("AF3_ORBIT_SELECTIVE")) == 0);
   return v;
@@ -2335,22 +2346,24 @@ inline LF_TLS State st;
 inline LF_TLS uint32_t* masks = nullptr;
 struct Selection { unsigned char use[SP_SLOTS]; };
 
-// One CTA per direction/slot. Every output bit is rewritten, including
+// One CTA per direction/slot. Every output bit in [0, L4) is rewritten, including
 // inactive slots, when a new generation of sparse lists is selected.
 static __global__ void unionK(const uint32_t* slots, uint32_t* live, Selection use, int n, bool is16) {
   const int id = blockIdx.x, lane = threadIdx.x;
+  const int L4 = (n + 3) & ~3, L8 = (n + 7) & ~7;     // (#2101: = n at a multiple of 8)
+  if (n <= 0 || L4 > pitch) return;
   const auto* slot = slots + (size_t)id * SP_SLOT_WORDS;
   auto* out = live + id * pitch;
   const int tiles = (n+63)/64;
   const bool flagOk = (slot[1] & ~96u) == 2u || (!is16 && slot[1] == (2u | 96u | 128u));  // both widths use the tail bit from the consumed job mask
   if (!use.use[id] || slot[0] != 2 || !flagOk || slot[2] != (unsigned)tiles ||
       slot[3] != 4 || slot[6]) {
-    for (int i = lane; i < n; i += blockDim.x) out[i] = ~0u;
+    for (int i = lane; i < L4; i += blockDim.x) out[i] = ~0u;
     return;
   }
   __shared__ unsigned bits[pitch], bad;
   if (!lane) bad = 0;
-  for (int i = lane; i < n; i += blockDim.x) bits[i] = 0;
+  for (int i = lane; i < L4; i += blockDim.x) bits[i] = 0;
   __syncthreads();
   for (int j = lane; j < workers*64; j += blockDim.x) {
     const auto* job = slot + SP_LIST_AT + (j >> 6)*128 + (j & 63);
@@ -2359,18 +2372,22 @@ static __global__ void unionK(const uint32_t* slots, uint32_t* live, Selection u
     const int w = d >> 16, off = (d & 65535u) - 16, task = off >> 5, qt0 = off & 31;
     const unsigned b = job[64];
     const bool qtBad = is16 ? (qt0 >= tiles || qt0 + w > tiles + (w == 2 ? 1 : 0)) : (qt0 + w > tiles);
-    if (off < 0 || task >= n || w < 2 || w > 4 || qtBad ||
-        (w == 2 && ((task & 4) || task+4 >= n)) || !b || (b >> tiles)) {
+    // (#2101: items of the padding row group [L4, L8) are legal and set no bit; a two-row item may end at L4. At a multiple of 8 this
+    //  accepts and rejects exactly what the test on n did: a two-row item has (task & 4) == 0, so task + 4 < n there)
+    if (off < 0 || task >= L8 || w < 2 || w > 4 || qtBad ||
+        (w == 2 && ((task & 4) || task >= L4)) || !b || (b >> tiles)) {
       atomicExch(&bad, 1u);
       continue;
     }
-    atomicOr(bits+task, b);
-    if (w == 2) atomicOr(bits+task+4, b);
+    if (task < L4) {
+      atomicOr(bits+task, b);
+      if (w == 2 && task+4 < L4) atomicOr(bits+task+4, b);
+    }
   }
   __syncthreads();
-  for (int i = lane; i < n; i += blockDim.x) if (!bits[i]) atomicExch(&bad, 1u);
+  for (int i = lane; i < L4; i += blockDim.x) if (!bits[i]) atomicExch(&bad, 1u);
   __syncthreads();
-  for (int i = lane; i < n; i += blockDim.x) out[i] = bad ? ~0u : bits[i];
+  for (int i = lane; i < L4; i += blockDim.x) out[i] = bad ? ~0u : bits[i];
 }
 inline bool ready(int slot, int n, bool is16 = false) {
   if (!CFGS || SP_LIST_RESET || !SPARSE_PASS || SPARSE_SELECT_PASS || SP_PROBE_PASS ||
@@ -2383,7 +2400,7 @@ inline bool ready(int slot, int n, bool is16 = false) {
 }
 inline void begin(int n, bool is16 = false) {
   st = State{};
-  if (n < 600 || n > pitch || (n & 7) || !spReuse() || !(spListEnv() & (is16 ? 2 : 1))) return;
+  if (!eligibleLen(n) || !spReuse() || !(spListEnv() & (is16 ? 2 : 1))) return;
   if (!masks) {
     const cudaError_t err = cudaMalloc(&masks, SP_SLOTS*pitch*sizeof(uint32_t));
     if (err == cudaErrorMemoryAllocation) { cudaGetLastError(); masks = nullptr; return; }
@@ -2469,28 +2486,30 @@ inline void publish(int n, int pass) {
       std::vector<uint32_t> check(SP_SLOTS*pitch);
       CK(cudaMemcpyAsync(check.data(), masks, check.size()*4, cudaMemcpyDeviceToHost, STREAM));
       CK(cudaStreamSynchronize(STREAM));
-      unsigned kept = 0, total = 0, full4 = 0, pair2 = 0, evenZero = 0, evenGrp = 0, oddKept = 0, oddTot = 0;
+      unsigned kept = 0, total = 0, full4 = 0, pair2 = 0, evenZero = 0, evenGrp = 0, oddKept = 0, oddTot = 0, allZero = 0, allGrp = 0;
+      const int aL4 = (st.n + 3) & ~3;     // (#2101: the audit covers the padded rows too)
       const unsigned all = (1u << ((st.n+63)/64))-1;
       const unsigned nTiles = (st.n+63)/64;
       for (int s = 0; s < SP_SLOTS; ++s) {
-        for (int i = 0; i < st.n; ++i) {
+        for (int i = 0; i < aL4; ++i) {
           if (!use.use[s] && check[s*pitch+i] != ~0u) { fprintf(stderr, "invalid ORBIT fallback\n"); lfExit(1); }
           if (use.use[s]) { kept += __builtin_popcount(check[s*pitch+i] & all); total += nTiles; }
         }
         if (use.use[s]) {
-          for (int i = 0; i < st.n; i += 4) {
+          for (int i = 0; i < aL4; i += 4) {
             const unsigned a = check[s*pitch+i], b = check[s*pitch+i+1], c = check[s*pitch+i+2], d = check[s*pitch+i+3];
             const unsigned f4 = a & b & c & d & all;
             full4 += __builtin_popcount(f4);
             pair2 += __builtin_popcount((((a & b) | (b & c) | (c & d)) & ~f4) & all);
+            allZero += __builtin_popcount((~(a | b | c | d)) & all); allGrp += nTiles;
             if (!(s & 1)) { evenZero += __builtin_popcount((~(a | b | c | d)) & all); evenGrp += nTiles; }
             else { oddKept += __builtin_popcount(a & all) + __builtin_popcount(b & all) + __builtin_popcount(c & all) + __builtin_popcount(d & all); oddTot += 4 * nTiles; }
           }
         }
       }
-      fprintf(stderr, "[ORBIT_PLAN] n=%d pass=%d pairs=%d mismatch=%d kept=%u total=%u full=%d F=%u S=%u req2=%.4f evenZero=%u/%u oddKept=%u/%u\n",
+      fprintf(stderr, "[ORBIT_PLAN] n=%d pass=%d pairs=%d mismatch=%d kept=%u total=%u full=%d F=%u S=%u req2=%.4f evenZero=%u/%u oddKept=%u/%u allZero=%u/%u\n",
               n,pass,count,(int)st.mismatch,kept,total,(int)full,full4,pair2,
-              (kept > 3*full4) ? double(pair2)/double(kept - 3*full4) : 0.0, evenZero, evenGrp, oddKept, oddTot);
+              (kept > 3*full4) ? double(pair2)/double(kept - 3*full4) : 0.0, evenZero, evenGrp, oddKept, oddTot, allZero, allGrp);
     }
   }
   if (audit()) fprintf(stderr, "[ORBIT_REUSE] n=%d pass=%d\n", n, pass);
