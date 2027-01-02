@@ -489,11 +489,23 @@ inline bool blk32kPadPass();   // (= SPARSE_PASS, defined with the sparse state 
 // with Blk32K) ended when every P8 instance got the four-warpgroup step (p8Tail16). Their GUARD stays as it was: the overrides
 // that leave the whole-tensor reader path or slice it, a held / switched-off P x V accumulator and the confidence module's last
 // block read the unpadded layout (measured: bytes change at 1,357 / 1,371 under AF3_FL_4X3=0, AF3_FL_S16_RH=0,
-// AF3_FL_SHORT16_4X3=0 without it). Above 1,408 the pad also moves the pair producers to their Both form and bytes change, so
-// dense passes stop at AF3_BLK32K_PAD_DENSE_MAX (1,408) until that step has its own accuracy gate. Value 2: sparse passes only.
+// AF3_FL_SHORT16_4X3=0 without it). Dense passes stop at AF3_BLK32K_PAD_DENSE_MAX
+// (2,048, see below). Value 2: sparse passes only.
 // AF3_BLK32K_PAD_ONE=0: the previous rule with its two windows (off switch: same bytes, other routes). The previous rule also
 // stays under AF3_TAIL48=0 and AF3_BLK32K != 1 (diagnostic switches: their lengths were not re-measured with the pad).
-inline int blk32kPadDenseMax() { static const int v = getenv("AF3_BLK32K_PAD_DENSE_MAX") ? atoi(getenv("AF3_BLK32K_PAD_DENSE_MAX")) : 1408; return v; }
+// (claude 01-02) ...and to 2,048, where the dense fast readers end. GH200 on C450, 16-bit dense, warm trunk, n = 2 mirrored: 1,437 -1.0%,
+// 1,621 -2.1%, 1,655 -2.3%, 1,705 -1.0%, 1,745 -0.8%, 1,783 -2.0%, 1,877 -2.6%, 1,937 -0.9%, 2,041 -2.4%, same bytes;
+// last tiles of 1..16 keys: 1,418 -0.7%, 1,483 -0.6%, 1,549 -0.3%, 1,610 -1.9%, 1,667 -0.6%, 1,742 -0.4%, 1,805 -2.0%, 1,867 -2.2%, 1,930 -0.6%,
+// 1,995 -0.5%.
+// A last tile of 1..16 keys changes bytes above 1,408 (the producers' Both form). Its accuracy read, the changed jobs alone, 6 natural
+// mixtures of 1,418..1,742 tokens x 4 seeds x 5 samples: CA lDDT .9235 +.0002, lower 95% limit -.0008, no torn bond, 0 redo; 8h0p CA
+// pairs < 3 A between chains 3 -> 6 over 20 samples. Dense level-2 jobs only; --spatt / --toma keep 1,408. Never above 3,071: the packed
+// rows need whole calls (flash90.cuh, useBlk32k: at == 0 && r == n) and auto slices start at 3,072. =1408: as before.
+inline int blk32kPadDenseMax() {
+  static const char* raw = getenv("AF3_BLK32K_PAD_DENSE_MAX");
+  static const int v = raw ? atoi(raw) : 0;
+  return raw ? v : (lfmath::spattRequested() || lfmath::tomaRequested() ? 1408 : 2048);
+}
 inline bool blk32kPadOneRule() {   // (only with the default tail and floor: under AF3_TAIL48=0 or AF3_BLK32K != 1 the previous rule)
   static const bool v = !(getenv("AF3_BLK32K_PAD_ONE") && !atoi(getenv("AF3_BLK32K_PAD_ONE")));
   return v && tail48On() && blk32kEnv() == 1;
