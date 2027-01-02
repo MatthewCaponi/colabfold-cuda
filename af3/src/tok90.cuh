@@ -328,9 +328,13 @@ inline bool vt8R3On() {
   static const bool on = !(getenv("AF3_TOK_R3_VT8") && !atoi(getenv("AF3_TOK_R3_VT8")));
   return on;
 }
+// AF3_TOK_R400_PV8T: unset = aligned default (n % 8 == 0 in 386..400, i.e. 392 and 400); 0 = off; 1 = all even in 386..400 (RDK replay).
+inline int tokR400Pv8tMode() {
+  static const int mode = getenv("AF3_TOK_R400_PV8T") ? (atoi(getenv("AF3_TOK_R400_PV8T")) != 0 ? 1 : 0) : 2;
+  return mode;
+}
 inline bool tokR400Pv8tOn() {
-  static const bool on = (getenv("AF3_TOK_R400_PV8T") && atoi(getenv("AF3_TOK_R400_PV8T")) != 0);
-  return on;
+  return tokR400Pv8tMode() != 0;
 }
 inline bool vt8_7wgOn() {
   static const bool on = !(getenv("AF3_TOK_7WG_VT8") && !atoi(getenv("AF3_TOK_7WG_VT8")));
@@ -381,15 +385,18 @@ inline bool vt8Takes(int n, int samples, int heads) {
   return false;
 #endif
 }
-// Dedicated admission for tok90R400_128E8Pv8tK + split-halfword VT8 producer (even N in [386, 400], e.g. 7ygl N=396).
-// Keeps stock vt8Takes (N % 16 == 0) untouched for the older producer.
+// Dedicated admission for tok90R400_128E8Pv8tK + split-halfword VT8 producer (default ON for aligned n % 8 == 0 in [386, 400], i.e. 392 and 400;
+// AF3_TOK_R400_PV8T=1 enables all even n in [386, 400], =0 disables). Keeps stock vt8Takes (N % 16 == 0) untouched for the older producer.
 inline bool r400Pv8tTakes(int n, int samples, int heads) {
 #ifdef LF_EF2_BUILD
   (void)n; (void)samples; (void)heads;
   return false;
 #else
+  const int pv8tMode = tokR400Pv8tMode();
+  if (pv8tMode == 0 || !lfmath::allowApprox2()) return false;
   if (samples != 5 || heads != 16 || n < 386 || n > 400 || (n & 1) != 0) return false;
-  if (!hopperKernels() || !tokS192On() || !tokR400Pv8tOn() || !vt8R3On()) return false;
+  if (pv8tMode == 2 && (n & 7) != 0) return false;
+  if (!hopperKernels() || !tokS192On() || !vt8R3On()) return false;
   static const bool vt8On = !(getenv("AF3_TOK_VT8") && !atoi(getenv("AF3_TOK_VT8")));
   if (!vt8On) return false;
   const int sms = tokDeviceSms();
