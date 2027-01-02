@@ -59,6 +59,25 @@ class Fp8Launchers(unittest.TestCase):
             with self.assertRaises(ValueError):
                 dispatch({**self.files, key: source.replace(anchor, extra + anchor)}, "zy8")
 
+    def test_up_cluster_helper(self):
+        src = self.q["get"](self.files, "upswiglu90")
+        extract = self.q["up_cluster_helper"]
+        if "upPdlLaunchCl2D" not in src:
+            self.assertEqual(extract(src), "")
+            return
+        start = "template <typename F, typename... A>\ninline void upPdlLaunchCl2D("
+        helper = self.q["block"](src, start, "\n}")
+        host, _ = self.q["stage_dispatch"](self.files, "up8")
+        cold, active = self.q["split"](self.files)
+        lifted = self.q["upsplit"](self.files, cold, active)
+        for unit in (host, lifted):
+            self.assertEqual(unit.count(helper), 1)
+            self.assertLess(unit.index(helper), unit.index("void launchCtE8("))
+            self.assertIn("upPdlLaunchCl2D(", unit.split("void launchCtE8(", 1)[1])
+        for broken in (src.replace(helper, ""), src + helper):
+            with self.assertRaisesRegex(ValueError, "upPdlLaunchCl2D"):
+                extract(broken)
+
     def test_up_wres_stubs(self):
         host, _ = self.q["stage_dispatch"](self.files, "up8")
         cold, active = self.q["split"](self.files)

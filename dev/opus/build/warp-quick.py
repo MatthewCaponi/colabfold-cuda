@@ -851,6 +851,17 @@ namespace lfmath { extern LF_TLS int APPROX_MODE; }
     return src + "}\n"
 
 
+def up_cluster_helper(s):
+    """Keep the clustered launch in both host units that lift launchCtE8."""
+    if "upPdlLaunchCl2D" not in s:
+        return ""  # Pre-C453 header
+    start = "template <typename F, typename... A>\ninline void upPdlLaunchCl2D("
+    require(s.count(start) == 1, "Missing or ambiguous upPdlLaunchCl2D definition")
+    helper = block(s, start, "\n}")
+    check_single_body(helper[helper.index("{"):].rstrip(), "upPdlLaunchCl2D")
+    return helper
+
+
 def upsplit(files, cold, active):
     """Isolate a small host policy and its matching launcher as a unit."""
     file = "af3/src/upswiglu90.cuh"
@@ -939,6 +950,7 @@ extern void qbuild_map(CUtensorMap*,const void*,int,int,int,int);
         start, body, _ = span(s, name)
         wrappers += s[start:body].rstrip() + ";\n"
     wrappers += policy.replace("inline int packMode8(", "int packMode8(") + "\n"
+    wrappers += up_cluster_helper(s)
     wrappers += launch.replace("inline void launchCtE8(", "void launchCtE8(") + "\n}\n"
     return wrappers
 
@@ -4937,6 +4949,7 @@ using half = __half;
         src += block(s, "#ifndef UPSW_OPT", "#endif")
         src += block(s, "inline bool perm32On(", "\n}") + block(s, "inline bool use2Wg8(", "\n}")
         src += s[s.index("inline bool ow128On(") : s.index("inline int packMode8(")]
+        src += up_cluster_helper(s)
     for key in functions:
         body = fun(key)
         src += body.removeprefix("inline ")
