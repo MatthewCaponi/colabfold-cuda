@@ -411,10 +411,20 @@ inline int flTail16(int n) {
   const int q = (n + 63) / 64, last = (n - 1) % 64 + 1;
   return tail48On() && !PV_HACC_OFF && !PV_HACC_HOLD && q >= 18 && q <= 20 && last >= tail48Min(q) && last <= 32 ? 48 : last;
 }
+// (fable 01-02) A last key tile of 49..63 keys at 18..20 query tiles is in the window too. It ran the 64-key 4x4 body without
+// Blk32K / packed Q / P6 while the full 64-key tile had them, so 1,205 cost more trunk than 1,216 (GH200 16-bit map). The 64-key
+// body masks its last 16 keys, which covers 49..63. The exclusion dates from PR #286 (C276: +9.8 ms at 1,272 on the SXM, one
+// sweep); GH200 16-bit dense warm trunk now, rule against AF3_P6_TAIL64=0 in one binary, equal bytes: 1,137 -0.6 pct, 1,141 -0.6,
+// 1,215 -0.9, 1,272 -0.7. Predicted, not timed: 1,148, 1,265. Left alone: 1,280 (full tile), 17 / 21 / 22 query tiles. Dense
+// passes only (as tail48Min); evaluated dense only. AF3_P6_TAIL64=0: the window before. (Scope review: KITE.)
+inline bool p6Tail64On() {
+  static const bool v = !(getenv("AF3_P6_TAIL64") && !atoi(getenv("AF3_P6_TAIL64")));
+  return v && tail48DensePass();
+}
 inline bool blk32kP6Win(int n) {
   const int q = (n + 63) / 64, last = flTail16(n);
   const bool rh = last > 32 && last <= 48;
-  return p6_16On() && ((q == 16 && rh && (n & 7) == 0) || (q >= 18 && q <= 20 && (rh || last == 64)));
+  return p6_16On() && ((q == 16 && rh && (n & 7) == 0) || (q >= 18 && q <= 20 && (rh || last == 64 || (last > 48 && p6Tail64On()))));
 }
 // (#802) 16-bit level-2 Blk32K + biasT16 + Q16_PACKED in streamRows16_4x3K<32, true> for n in [785, 800] (8-aligned);
 // AF3_4X3_B32=0 restores stock layout. SXM 700W OB0 R10 ABBA at 800 16a2: trunk -5.50 +- 2.14 ms (6/6), bit-exact.
