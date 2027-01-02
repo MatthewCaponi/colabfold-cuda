@@ -30,8 +30,11 @@ namespace fl90 {
 #ifndef LF_FL16_LEAN
 #define LF_FL16_LEAN 3   // (fable: lean E4M3 write-out of streamRows16_4x2K / 4x3K / 4x4K, byte-identical, same pvOvf verdict; bit 1 = overflow test without its implied terms, bit 2 = one address a row + predicated store; 0 = the old code)
 #endif
-template <int LAST, bool ROW_HEADS, int EXP_FMA, bool ODD_SOLO, bool PV_HACC>
+template <int LAST, bool ROW_HEADS, int EXPF, bool ODD_SOLO, bool PV_HACC>
 __global__ void __launch_bounds__(640, 1) streamRows16_4x2K(const __grid_constant__ Params p) {
+  // (fable 01-02: EXPF 128 / 228 = frozen twins of the P6 form 28, see AF3_FZ42 at the launch in flash90.cuh; 28 itself is unchanged,
+  //  every (FZ ? literal : p.x) below folds back to p.x there)
+  [[maybe_unused]] constexpr int EXP_FMA = EXPF % 100; [[maybe_unused]] constexpr bool FZ = EXPF >= 100; [[maybe_unused]] constexpr bool FQ8 = (EXPF / 100) == 1;
 #if LF_FL90
   constexpr int D = 32, NST = 3, QSLOTS = 2;
   constexpr bool P6 = (EXP_FMA == 28);
@@ -58,7 +61,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x2K(const __grid_constan
     for (int s = 0; s < QSLOTS; ++s) { barInit(qFull + s, 1); barInit(qEmpty + s, 16); }
     asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
   }
-  if (tid < 512) reinterpret_cast<uint32_t*>(smem + O_ONES)[tid] = (EF == 24) ? (p.use195 ? 0x1c001c00u : 0x2c002c00u) : ((PV_HACC && EXP_FMA == 0 && p.use246) ? 0x2c002c00u : 0x3c003c00u);
+  if (tid < 512) reinterpret_cast<uint32_t*>(smem + O_ONES)[tid] = (EF == 24) ? ((FZ ? true : p.use195) ? 0x1c001c00u : 0x2c002c00u) : ((PV_HACC && EXP_FMA == 0 && (FZ ? false : p.use246)) ? 0x2c002c00u : 0x3c003c00u);
   asm volatile("fence.proxy.async.shared::cta;\n" ::: "memory");
   __syncthreads();
   PDL_WAIT();
@@ -98,8 +101,8 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x2K(const __grid_constan
         if (kk >= QSLOTS) barWait(qEmpty + qs, ((uint32_t)(kk >> 1) - 1u) & 1u);
         const uint32_t dst = su(smem) + O_Q + (uint32_t)qs * Q_PAIR;
         constexpr bool BS4X2_P = (PV_HACC && EF == 24 && AF3_BS16);
-        const uint32_t qOff = (p.q8_16 && !(BS4X2_P && !ODD_SOLO)) ? (uint32_t)(Q_TILE / 2) : 0u;
-        const uint32_t qB   = p.q8_16 ? (uint32_t)(Q_TILE / 2) : (uint32_t)Q_TILE;
+        const uint32_t qOff = ((FZ ? FQ8 : p.q8_16) && !(BS4X2_P && !ODD_SOLO)) ? (uint32_t)(Q_TILE / 2) : 0u;
+        const uint32_t qB   = (FZ ? FQ8 : p.q8_16) ? (uint32_t)(Q_TILE / 2) : (uint32_t)Q_TILE;
         if constexpr (ODD_SOLO) {
           const bool soloQ = (q0 + BQ >= n);
           barExpect(qFull + qs, soloQ ? qB : (2u * qB));
@@ -173,7 +176,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x2K(const __grid_constan
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
           float2 f = __half22float2(asH2(u4[j]));
-          if (p.qBias) { f.x += p.qBias[h * D + col + 2 * j]; f.y += p.qBias[h * D + col + 2 * j + 1]; }
+          if (FZ ? false : p.qBias != nullptr) { f.x += p.qBias[h * D + col + 2 * j]; f.y += p.qBias[h * D + col + 2 * j + 1]; }
           u4[j] = asU32(__floats2half2_rn(f.x * qs, f.y * qs));
         }
         *reinterpret_cast<uint4*>(qp + r * D + tig * 8) = v;
@@ -203,7 +206,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x2K(const __grid_constan
         uint32_t r[4];
 #pragma unroll
         for (int et = 0; et < 4; ++et) r[et] = acc.packOut(et, side, inv, p.vsub);
-        if (p.out8) {
+        if ((FZ ? true : p.out8)) {
           uint16_t b[4];
 #pragma unroll
           for (int et = 0; et < 4; ++et) asm("cvt.rn.satfinite.e4m3x2.f16x2 %0, %1;" : "=h"(b[et]) : "r"(r[et]));
@@ -296,7 +299,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x2K(const __grid_constan
     constexpr auto WL  = std::integral_constant<int, LAST>{};
     if constexpr (ODD_SOLO) {
       if (q0 + BQ >= n) {
-        if (p.q8_16) {
+        if ((FZ ? FQ8 : p.q8_16)) {
           const uint32_t tb0 = O_Q + (uint32_t)qSlot * Q_PAIR;
           uint2 e0[2];
           loadQ8Row(e0, tb0, wg);
@@ -304,7 +307,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x2K(const __grid_constan
           storeQ8Row(e0, tb0, wg);
           asm volatile("fence.proxy.async.shared::cta;\n" ::: "memory");
           asm volatile("barrier.cta.sync 5, 512;\n" ::: "memory");
-        } else if (!p.qPre) {       // (QH: the tile is as TMA left it - nothing written, so no fence and no barrier)
+        } else if (!(FZ ? true : p.qPre)) {       // (QH: the tile is as TMA left it - nothing written, so no fence and no barrier)
           scaleQTile(q0Off);
           asm volatile("fence.proxy.async.shared::cta;\n" ::: "memory");
           asm volatile("barrier.cta.sync %0, 128;\n" :: "r"(wg + 1) : "memory");
@@ -351,7 +354,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x2K(const __grid_constan
           constexpr bool IS_FIRST = decltype(firstTag)::value;
           constexpr int N = decltype(widthTag)::value;
           if constexpr (EF == 24 && PV_HACC) {
-            softmaxPV192s<IS_FIRST, N, true, P6, true>(s, S, as, ps, ts, bFoldS, ovfBadS, startBaseS, startStepS, p.use195 ? (P6 ? 14.5f : 8.5f) : 4.5f, P6 && p.use195);
+            softmaxPV192s<IS_FIRST, N, true, P6, true>(s, S, as, ps, ts, bFoldS, ovfBadS, startBaseS, startStepS, (FZ ? true : p.use195) ? (P6 ? 14.5f : 8.5f) : 4.5f, P6 && (FZ ? true : p.use195));
             return;
           }
           constexpr bool shift6 = (EXP_FMA == 2 || EXP_FMA == 3);
@@ -370,7 +373,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x2K(const __grid_constan
               const float c0s = exp2f(of.x - nf.x), c1s = exp2f(of.y - nf.y);
               as.scale(c0s, c1s);
             }
-            const float thOff = PV_HACC ? ((EXP_FMA == 0 && p.use246) ? 8.5f : 4.5f) : (shift6 ? 14.f : 8.f);   // (#246)
+            const float thOff = PV_HACC ? ((EXP_FMA == 0 && (FZ ? false : p.use246)) ? 8.5f : 4.5f) : (shift6 ? 14.f : 8.f);   // (#246)
             ts = __halves2half2(__float2half_rd(nf.x + thOff), __float2half_rd(nf.y + thOff));
             ps = both;
           }
@@ -440,7 +443,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x2K(const __grid_constan
       }
     }
     constexpr bool BS4X2 = (PV_HACC && EF == 24 && AF3_BS16);
-    if (p.q8_16 && !(BS4X2 && !ODD_SOLO)) {
+    if ((FZ ? FQ8 : p.q8_16) && !(BS4X2 && !ODD_SOLO)) {
       const uint32_t tb0 = O_Q + (uint32_t)qSlot * Q_PAIR;
       uint2 e0[2], e1[2];
       loadQ8Row(e0, tb0, wg);
@@ -450,7 +453,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x2K(const __grid_constan
       storeQ8Row(e1, tb0 + Q_TILE, wg);
       asm volatile("fence.proxy.async.shared::cta;\n" ::: "memory");
       asm volatile("barrier.cta.sync 5, 512;\n" ::: "memory");
-    } else if (!p.q8_16 && !p.qPre) {       // (QH)
+    } else if (!(FZ ? FQ8 : p.q8_16) && !(FZ ? true : p.qPre)) {       // (QH)
       scaleQTile(q0Off);
       scaleQTile(q0Off + Q_TILE);
       asm volatile("fence.proxy.async.shared::cta;\n" ::: "memory");
@@ -520,7 +523,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x2K(const __grid_constan
       constexpr bool IS_FIRST = decltype(firstTag)::value;
       constexpr int N = decltype(widthTag)::value;
       if constexpr (EF == 24 && PV_HACC) {
-        softmaxPV192s<IS_FIRST, N, true, P6, true>(s, S, acc, peaks, threshold, bFold, ovfBad, vStartBase, startStepS, p.use195 ? (P6 ? 14.5f : 8.5f) : 4.5f, P6 && p.use195);
+        softmaxPV192s<IS_FIRST, N, true, P6, true>(s, S, acc, peaks, threshold, bFold, ovfBad, vStartBase, startStepS, (FZ ? true : p.use195) ? (P6 ? 14.5f : 8.5f) : 4.5f, P6 && (FZ ? true : p.use195));
         return;
       }
       constexpr bool shift6 = (EXP_FMA == 2 || EXP_FMA == 3);
@@ -540,7 +543,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x2K(const __grid_constan
           const float c0 = exp2f(of.x - nf.x), c1 = exp2f(of.y - nf.y);
           acc.scale(c0, c1);
         }
-        const float thOff = PV_HACC ? ((EXP_FMA == 0 && p.use246) ? 8.5f : 4.5f) : (shift6 ? 14.f : 8.f);   // (#246)
+        const float thOff = PV_HACC ? ((EXP_FMA == 0 && (FZ ? false : p.use246)) ? 8.5f : 4.5f) : (shift6 ? 14.f : 8.f);   // (#246)
         threshold = __halves2half2(__float2half_rd(nf.x + thOff), __float2half_rd(nf.y + thOff));
         peaks = both;
       }
@@ -571,7 +574,7 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x2K(const __grid_constan
     if constexpr (BS4X2) {
       // #623a (gemini, adapted from fable #622) + #1122 BIO-RAT PR #468 direct-register Q8 unpack: hold both Q rows in registers (16 regs) -> 100% register-A HGMMA_RS QK + immediate qEmpty release.
       uint32_t qRegA[2][4], qRegB[2][4];
-      if (p.q8_16 && !ODD_SOLO) {
+      if ((FZ ? FQ8 : p.q8_16) && !ODD_SOLO) {
         const uint32_t qAAddr8 = __shfl_sync(~0u, smBase + O_Q + (uint32_t)qSlot * Q_PAIR + (uint32_t)bsTq * Q_TILE + (uint32_t)rA * 2048u, 0);
         const uint32_t qBAddr8 = qAAddr8 + 2048u;
         const int rr = warp * 16 + (lane & 15), sw = (rr >> 2) & 1;

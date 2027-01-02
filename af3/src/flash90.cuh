@@ -2102,6 +2102,30 @@ inline void streamRows16_4x2(const Params& p, int sms, bool useRh, bool oddSolo 
     constexpr int EF = decltype(efTag)::value;
     constexpr bool SOLO = decltype(soloTag)::value;
     constexpr bool HACC = decltype(haccTag)::value;
+    // (fable 01-02, AF3_FZ42) Frozen twins of the level-2 P6 form, as #756 made for 4x3 / 4x4: use195, use246, q8_16, qPre, out8 and
+    // qBias are literals (128: Q stored as 8-bit codes, 228: pre-scaled f16 Q), taken only when the Params hold exactly those values.
+    // Same arithmetic and item order, same bytes. #756 tried a 4x2 twin on C225 (use195 / use246 / qPre only) and left it out after
+    // +2.8 ms at 600 (row 2161); the body has since gained the q8_16 direct conversion (C293 / C294). GH200 16-bit dense warm R10 S5 T200,
+    // n 4, on against off in one binary, trunk pct: 448 -.59, 512 -.28, 600 -.49, 640 -.57, 704 -.51, 768 -.36; control 800 +.09
+    // (4x4 form, not touched); 233.2 -> 229.4 us a call at 600. Bit 0 = the q8_16 twin, bit 1 = the other; AF3_FZ42=0 restores.
+    if constexpr (EF == 28 && HACC) {
+      static const int fz42 = getenv("AF3_FZ42") ? atoi(getenv("AF3_FZ42")) : 3;
+      const bool fzBase = fz42 > 0 && (flFzMode() & 1) && ps.use195 && !ps.use246 && ps.out8 && !ps.qBias;
+      if (fzBase && ps.q8_16 && (fz42 & 1)) {
+        auto kz = streamRows16_4x2K<LAST, RH, 128, SOLO, true>;
+        static LF_TLS bool rz = false;
+        if (!rz) { CK(cudaFuncSetAttribute(kz, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)SMEM)); rz = true; }
+        trunkPdlLaunchMask<3>(trunkPdlMask(false, ps.n), kz, dim3((unsigned)std::min(ps.items, sms)), dim3(640), SMEM, ps);
+        return;
+      }
+      if (fzBase && !ps.q8_16 && ps.qPre && (fz42 & 2)) {
+        auto kz = streamRows16_4x2K<LAST, RH, 228, SOLO, true>;
+        static LF_TLS bool rz = false;
+        if (!rz) { CK(cudaFuncSetAttribute(kz, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)SMEM)); rz = true; }
+        trunkPdlLaunchMask<3>(trunkPdlMask(false, ps.n), kz, dim3((unsigned)std::min(ps.items, sms)), dim3(640), SMEM, ps);
+        return;
+      }
+    }
     auto kernel = streamRows16_4x2K<LAST, RH, EF, SOLO, HACC>;
     static LF_TLS bool ready = false;
     if (!ready) { CK(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)SMEM)); ready = true; }
