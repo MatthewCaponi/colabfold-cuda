@@ -1393,7 +1393,7 @@ def body_jobs(files, active, specs):
             if "DTrim16 " in code:
                 mark = "#include <cstdint>\n"
                 require(mark in code, "Missing type header for DTrim16")
-                code = code.replace(mark, mark + block(get(files, "common"), "struct DTrim16 {"), 1)
+                code = code.replace(mark, mark + block(dev_text(files, "common"), "struct DTrim16 {"), 1)
             placeholder = "__QBUILD_BIND_TOKEN__"
             require(placeholder not in code, "Reserved qbuild identifier")
             code, wired = wire(code, placeholder)

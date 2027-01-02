@@ -35,6 +35,15 @@ class Fp8Launchers(unittest.TestCase):
         cls.q = runpy.run_path(str(HERE / "warp-quick.py"))
         cls.files = cls.q["snapshot"](HERE.parents[2])
 
+    def test_denoise_trim_probe(self):
+        labels = ["fp8ZeroYTileK<2,96,5,768>", "f16ZeroY2WgN96K<6,768,true,6>"]
+        jobs = self.q["probe_jobs"](self.files, labels)
+        for label in labels:
+            with self.subTest(label=label):
+                code, _ = jobs[label]
+                self.assertEqual(code.count("struct DTrim16 {"), 1)
+                self.assertLess(code.index("struct DTrim16 {"), code.index("const DTrim16 "))
+
     def test_zy8_policy(self):
         dispatch = self.q["stage_dispatch"]
         host, split = dispatch(self.files, "zy8")
