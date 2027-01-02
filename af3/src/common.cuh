@@ -422,10 +422,18 @@ inline int tail48Min(int q) {
 // bytes. GH200 16-bit dense warm trunk against the switch in one binary: 984 -1.3 pct, 988 -1.4. Dense passes only; evaluated dense
 // only. Left alone: 961..976, 1,009..1,024, 17 query tiles, the seven scored lengths. AF3_TAIL48_Q16=0: as before.
 inline bool tail48Q16() { static const bool v = !(getenv("AF3_TAIL48_Q16") && !atoi(getenv("AF3_TAIL48_Q16"))); return v && tail48DensePass(); }
+// (fable 01-02, above 20 query tiles) The promotion ended at 20 tiles because 1,408 tokens was the end of the 16-bit fast forms when
+// it was written: nothing was measured above and no loss is on record. At 4k + 3 and 4k + 0 query tiles from 23 to 32 (1,409..2,048)
+// a short last key tile takes the 48-key body as at 19 / 20; 4k + 2 keeps its pair items and 4k + 1 its own reader, as below 1,408.
+// Dispatch only, equal bytes. GH200 16-bit dense warm trunk against the switch in one binary: 1,440 -2.2 pct, 1,496 -1.8, 1,696 -1.3,
+// 1,952 -1.0, 2,016 -1.1; unaligned 1,433 -0.5 (no Blk32K pad above 1,408); 16-key tail 1,424 -0.6. Dense passes only; evaluated
+// dense only. AF3_TAIL48_LONG=0: as before.
+inline bool tail48Long() { static const bool v = !(getenv("AF3_TAIL48_LONG") && !atoi(getenv("AF3_TAIL48_LONG"))); return v && tail48DensePass(); }
 inline int flTail16(int n) {
   const int q = (n + 63) / 64, last = (n - 1) % 64 + 1;
-  const bool q16 = q == 16 && last >= 17 && tail48Q16();
-  return tail48On() && !PV_HACC_OFF && !PV_HACC_HOLD && ((q >= 18 && q <= 20 && last >= tail48Min(q)) || q16) && last <= 32 ? 48 : last;
+  const bool q16 = q == 16 && last >= std::max(17, tail48Min(q)) && tail48Q16();
+  const bool ql = q > 20 && q <= 32 && (q % 4 == 3 || q % 4 == 0) && tail48Long();
+  return tail48On() && !PV_HACC_OFF && !PV_HACC_HOLD && ((q >= 18 && (q <= 20 || ql) && last >= tail48Min(q)) || q16) && last <= 32 ? 48 : last;
 }
 // (fable 01-02) A last key tile of 49..63 keys at 18..20 query tiles is in the window too. It ran the 64-key 4x4 body without
 // Blk32K / packed Q / P6 while the full 64-key tile had them, so 1,205 cost more trunk than 1,216 (GH200 16-bit map). The 64-key
