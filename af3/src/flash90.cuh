@@ -4578,7 +4578,11 @@ struct Rc8Fork {
   static int split(const Params& p, int sms, int last, int stride) {
     const int n = p.n, t = (n + 63) / 64;
     static const bool custom = getenv("AF3_FL_P8T") || getenv("AF3_KVF") || getenv("AF3_B_HINT");
-    if (sms != 132 || n < 385 || n > 1408 || n % 8 || p.rows != n || p.heads != 4 ||
+    // (BIO-RAT #127/8299977280, KITE #127/8300155057, ORBIT #127/8300059840 & #127/8300252098:
+    //  drop the n % 8 veto so odd lengths in 385..1408 share the captured 8-bit row/col overlap;
+    //  AF3_RC8_ODD=0 restores n % 8 == 0 only. Keeps all existing route, stride, and buffer-capacity guards.)
+    static const bool oddOk = !(getenv("AF3_RC8_ODD") && atoi(getenv("AF3_RC8_ODD")) == 0);
+    if (sms != 132 || n < 385 || n > 1408 || ((n % 8) && !oddOk) || p.rows != n || p.heads != 4 ||
         custom || !p.out8 || !p.pv8t || !p.kv8p || !p.k8t || p.nk || p.qBias || p.biasT ||
         !p.use195 || p.outSc != 1.f || p.pv8Th != 12.5f || stride < n ||
         !flQ8Slots2(n, last) || !flFrozen8(p, last) || (trunkPdlMask(true, n) & 24)) return 0;
