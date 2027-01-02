@@ -3955,7 +3955,7 @@ f16ZeroY2WgN96K(const __grid_constant__ ZeroYP p) {
 
 // 2-WG FP16 X @ W^T (BM=128, BN=192, BK=64, ST=4, 256 thr, 164 KiB SMEM) with PERM32 + ZeroY STG.128 + PRE_W=1 + PDL.
 // At L=200 QKVG (M=1008, N=3072): 8 x 16 = 128 CTAs (97% SM fill vs 96 CTAs for 128x256; -25% per-CTA work, Claude ncu).
-template <int ST, int KFIX = 0, bool HACC = false, int Y8_FMT = 0>
+template <int ST, int KFIX = 0, bool HACC = false, int Y8_FMT = 0, bool FUSE_RES = false>
 __global__ void __launch_bounds__(256, 1)
 f16Tile192ZeroYK(const __grid_constant__ F16N256P p) {
 #if defined(__CUDA_ARCH_FEAT_SM90_ALL)
@@ -4053,6 +4053,10 @@ f16Tile192ZeroYK(const __grid_constant__ F16N256P p) {
     for (int ch = 1; ch < (KFIX >> 6); ++ch) stepCh(ch);
   } else {
     for (int ch = 1; ch < nch; ++ch) stepCh(ch);
+  }
+  if constexpr (FUSE_RES && HACC) {
+    dgFuseResF16Hacc<192, 2>(acc, p, m0, n0, wg, wiw, lane);
+    return;
   }
   wgmma_wait<0>();
 
@@ -5646,6 +5650,26 @@ inline void launchF16Tile192(const half* x, const half* wKMajorPerm32, half* out
   p.out = out; p.M = M; p.N = N; p.K = K; p.mTiles = (M + BM - 1) / BM;
   if (useCl) pdlLaunchCl2D(f16Tile192ZeroYK<ST, KFIX>, gr, dim3(1, 2, 1), dim3(256), smem, p);
   else       pdlLaunch(f16Tile192ZeroYK<ST, KFIX>, gr, dim3(256), smem, p);
+}
+
+template <int ST, int KFIX = 0>
+inline void launchF16Tile192FuseRes(const half* x, const half* wKMajorPerm32, half* out, int M, int N, int K, const FuseResP& fr) {
+  constexpr int BM = 128, BN = 192, BK = 64;
+  constexpr int smem = ST * (BM + BN) * BK * 2 + 128;
+  using KFn = decltype(&f16Tile192ZeroYK<ST, KFIX, true, 0, true>);
+  KFn fn = f16Tile192ZeroYK<ST, KFIX, true, 0, true>;
+  static LF_TLS bool attrH = false;
+  if (!attrH) { CK(cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, smem)); attrH = true; }
+  F16N256P p{};
+  p.warm = wKMajorPerm32;
+  makeMap2D(&p.tmX, CU_TENSOR_MAP_DATA_TYPE_FLOAT16, x, K, M, (size_t)K * 2, BK, BM);
+  makeMap2D(&p.tmW, CU_TENSOR_MAP_DATA_TYPE_FLOAT16, wKMajorPerm32, K, N, (size_t)K * 2, BK, 96);
+  p.out = out; p.M = M; p.N = N; p.K = K; p.mTiles = (M + BM - 1) / BM; p.liveM = fr.liveM;
+  p.act = fr.act; p.gate = fr.gate; p.dtOff = fr.dtOff; p.ldg = fr.ldg; p.period = fr.period; p.aProp = fr.aProp;
+  const dim3 gr((unsigned)p.mTiles, (unsigned)(N / BN));
+  const bool useCl = zyCl12On() && N == 768 && (gr.y % 2) == 0;
+  if (useCl) pdlLaunchCl2D(fn, gr, dim3(1, 2, 1), dim3(256), smem, p);
+  else       pdlLaunch(fn, gr, dim3(256), smem, p);
 }
 
 // 1-wave FP8 X @ W^T (BM=64*NW, BN=96/192/256, BK=128) with PERM32 + ZeroY STG.128 + PRE_W=1 + PDL.
@@ -9767,10 +9791,17 @@ inline bool runFp8DownZyFuseRes(const uint8_t* x8, const uint8_t* w8Perm32, half
 template <int KFIX>
 inline bool runF16ZyFuseRes(const half* x, const half* wPerm32, half* out, int M, const FuseResP& fr) {
   if (!dgHaccOn(M, 768) || useZy64x96(M) || M <= 1408 || use522Ct16(M) || useZy192(M)) return false;
-  static const int mask = getenv("AF3_FUSE_ZY_MASK16") ? (int)strtol(getenv("AF3_FUSE_ZY_MASK16"), nullptr, 0) : 0x70;
+  static const int mask = getenv("AF3_FUSE_ZY_MASK16") ? (int)strtol(getenv("AF3_FUSE_ZY_MASK16"), nullptr, 0) : 0x78;
   static const int preW = getenv("AF3_PREW_N") ? atoi(getenv("AF3_PREW_N")) : 1;
   const int sms = smCount();
-  if (((M + 127) / 128) * 4 <= sms) return false;
+  const int ctas192 = ((M + 127) / 128) * 4;
+  if (ctas192 <= sms) {
+    // 1-wave f16Tile192ZeroYK FUSE_RES pays once the 4-col grid fills >= 7/8 of SMs (116..132/132 SMs: L=717..844 at S=5);
+    // below that (<= 112/132 SMs: L=615..704), idle SMs let gatedAddAdaLnW32K overlap via PDL and beat FUSE_RES.
+    if (!(mask & 0x08) || ctas192 * 8 < sms * 7) return false;
+    launchF16Tile192FuseRes<5, KFIX>(x, wPerm32, out, M, 768, KFIX, fr);
+    return true;
+  }
   if (((M + 127) / 128) * 3 <= sms) {
     if (!(mask & 0x10) || preW != 1) return false;
     launchF16Tile256FuseRes<4, KFIX>(x, wPerm32, out, M, 768, KFIX, fr);

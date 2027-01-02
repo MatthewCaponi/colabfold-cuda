@@ -1206,9 +1206,19 @@ inline int tt8HaccMin() {
 // (GENIE: toutgTin90K8H with R=2 warpgroups and a double-buffered z tile - the next tile's z load goes out a whole tile ahead.
 //  Same per-tile math, same bytes. Default on from L >= AF3_TT8_DZ_MIN (500; at 400 the 2-warpgroup grid has too few tiles per
 //  warpgroup and loses); AF3_TT8_DZ=0 off, 1 on at every length)
+// (fable / claude, 2027-01-02) The plain form on a card that shares the host's page tables (GH200): warm 8-bit dense fold, plain against the double buffer,
+// 600 -.26 pct, 656 -.44, 720 -.46, 800 -.46, 1,000 -.43, 1,400 -.53 there (two cards, nvcc 12.8 and 13.0); on the H100 SXM 704 +.25, 800 +.20 (Gemini).
+// Same bytes either way. AF3_TT8_DZ and AF3_TT8_DZ_MIN, where set, hold on every card.
+inline bool hostPageTableCard() {
+  static const bool v = [] { int d = 0, a = 0; return cudaGetDevice(&d) == cudaSuccess &&
+      cudaDeviceGetAttribute(&a, cudaDevAttrPageableMemoryAccessUsesHostPageTables, d) == cudaSuccess && a != 0; }();
+  return v;
+}
 inline bool tt8DzOn(int L) {
   static const int e = getenv("AF3_TT8_DZ") ? atoi(getenv("AF3_TT8_DZ")) : -1;
-  static const int mn = getenv("AF3_TT8_DZ_MIN") ? atoi(getenv("AF3_TT8_DZ_MIN")) : 500;
+  static const bool mnSet = getenv("AF3_TT8_DZ_MIN") != nullptr;
+  static const int mn = mnSet ? atoi(getenv("AF3_TT8_DZ_MIN")) : 500;
+  if (e < 0 && !mnSet && hostPageTableCard()) return false;
   return e > 0 || (e < 0 && L >= mn);
 }
 inline bool canFuseTin8(int L, int Lp, const float* gc, const float* bc, const float* gi, const float* bi,
