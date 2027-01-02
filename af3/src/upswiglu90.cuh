@@ -4512,6 +4512,20 @@ inline void launch2Wg(const uint8_t* x8, const uint8_t* w8, uint8_t* out8, int T
   }
 }
 
+template <typename F, typename... A>
+inline void upPdlLaunchCl2D(F fn, dim3 grid, dim3 cl, dim3 block, size_t smem, A&&... args) {
+  cudaLaunchConfig_t cfg{};
+  cfg.gridDim = grid; cfg.blockDim = block; cfg.dynamicSmemBytes = smem; cfg.stream = STREAM;
+  cudaLaunchAttribute at[2]{};
+  at[0].id = cudaLaunchAttributeClusterDimension;
+  at[0].val.clusterDim.x = cl.x; at[0].val.clusterDim.y = cl.y; at[0].val.clusterDim.z = cl.z;
+  at[1].id = cudaLaunchAttributeProgrammaticStreamSerialization;
+  at[1].val.programmaticStreamSerializationAllowed = 1;
+  cfg.numAttrs = pdlNow() ? 2 : 1;
+  cfg.attrs = at;
+  CK(cudaLaunchKernelEx(&cfg, fn, std::forward<A>(args)...));
+}
+
 inline void launchCtE8(const uint8_t* x8, const uint8_t* w8, uint8_t* out8, int T, int K, int Hd, float scIn, float scOut) {
   constexpr int smem = 4 * (192 + 192) * 128 + 256;
   static const int sms = [] { int dev, s; CK(cudaGetDevice(&dev)); CK(cudaDeviceGetAttribute(&s, cudaDevAttrMultiProcessorCount, dev)); return s; }();
@@ -4537,16 +4551,20 @@ inline void launchCtE8(const uint8_t* x8, const uint8_t* w8, uint8_t* out8, int 
     makeMap2D128(&p.tmX, x8, T, K, 256, 128);
     p.mTiles = (T + 255) / 256; p.numTiles = p.mTiles * p.nTiles;
     const dim3 gr256((unsigned)p.mTiles, (unsigned)p.nTiles);
+    static const bool up8Cl12 = !(getenv("AF3_UP8_CL12") && !atoi(getenv("AF3_UP8_CL12")));
+    auto run256 = [&](auto fn) {
+      if (pdl8 && up8Cl12 && (gr256.y & 1u) == 0u) upPdlLaunchCl2D(fn, gr256, dim3(1, 2, 1), dim3(512), smem256, p);
+      else if (pdl8) pdlLaunch(fn, gr256, dim3(512), smem256, p);
+      else fn<<<gr256, 512, smem256, STREAM>>>(p);
+    };
     if (hacc8) {
       static LF_TLS bool attrZy256H = false;
       if (!attrZy256H) { CK(cudaFuncSetAttribute(upSwigluE8ZeroYK<768, 256, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem256)); attrZy256H = true; }
-      if (pdl8) pdlLaunch(upSwigluE8ZeroYK<768, 256, true>, gr256, dim3(512), smem256, p);
-      else upSwigluE8ZeroYK<768, 256, true><<<gr256, 512, smem256, STREAM>>>(p);
+      run256(upSwigluE8ZeroYK<768, 256, true>);
     } else {
       static LF_TLS bool attrZy256 = false;
       if (!attrZy256) { CK(cudaFuncSetAttribute(upSwigluE8ZeroYK<768, 256, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem256)); attrZy256 = true; }
-      if (pdl8) pdlLaunch(upSwigluE8ZeroYK<768, 256, false>, gr256, dim3(512), smem256, p);
-      else upSwigluE8ZeroYK<768, 256, false><<<gr256, 512, smem256, STREAM>>>(p);
+      run256(upSwigluE8ZeroYK<768, 256, false>);
     }
     return;
   }

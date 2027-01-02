@@ -5599,10 +5599,23 @@ inline void launchF16ZeroY2WgN96(const half* x, const half* wKMajorPerm32, half*
     pdlLaunchCl2D(fn, dim3((unsigned)mTiles, (unsigned)nTiles), dim3(1, 2, 1), dim3(256), smem, p);
     return;
   }
+  static const int pw16 = getenv("AF3_OD16_PREW2X96") ? atoi(getenv("AF3_OD16_PREW2X96")) : 6;
   if (dgHaccShortN96On(M, N)) {
+    if (pw16 != 3) {
+      static LF_TLS bool attrH6 = false;
+      if (!attrH6) { CK(cudaFuncSetAttribute(f16ZeroY2WgN96K<ST, KFIX, true, 6>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem)); attrH6 = true; }
+      pdlLaunchCl2D(f16ZeroY2WgN96K<ST, KFIX, true, 6>, dim3((unsigned)mTiles, (unsigned)nTiles), dim3(1, 2, 1), dim3(256), smem, p);
+      return;
+    }
     static LF_TLS bool attrH = false;
     if (!attrH) { CK(cudaFuncSetAttribute(f16ZeroY2WgN96K<ST, KFIX, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem)); attrH = true; }
     pdlLaunchCl2D(f16ZeroY2WgN96K<ST, KFIX, true>, dim3((unsigned)mTiles, (unsigned)nTiles), dim3(1, 2, 1), dim3(256), smem, p);
+    return;
+  }
+  if (pw16 != 3) {
+    static LF_TLS bool attr6 = false;
+    if (!attr6) { CK(cudaFuncSetAttribute(f16ZeroY2WgN96K<ST, KFIX, false, 6>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem)); attr6 = true; }
+    pdlLaunchCl2D(f16ZeroY2WgN96K<ST, KFIX, false, 6>, dim3((unsigned)mTiles, (unsigned)nTiles), dim3(1, 2, 1), dim3(256), smem, p);
     return;
   }
   static LF_TLS bool attr = false;
@@ -5678,7 +5691,7 @@ inline void launchF16Tile192FuseRes(const half* x, const half* wKMajorPerm32, ha
 //  being the kernel two back, which the one before waited for before letting dependents start. So nothing waits at the start and
 //  this grid's blocks run beside that kernel's on whatever SMs it leaves free; each block waits for it at its END instead, so
 //  that the kernel after this one, which waits for this grid alone, still finds both finished)
-template <int NW, int BN, int ST, int KFIX = 0, bool BLK = false, bool LATE = false, bool QK8 = false, bool FUSE_RES = false, bool HACC8 = false, int Y8_FMT = 0, bool U1536 = false, bool VT8 = false, bool VT8_FASTDIV = false, bool VT8_VEC32 = false>
+template <int NW, int BN, int ST, int KFIX = 0, bool BLK = false, bool LATE = false, bool QK8 = false, bool FUSE_RES = false, bool HACC8 = false, int Y8_FMT = 0, bool U1536 = false, bool VT8 = false, bool VT8_FASTDIV = false, bool VT8_VEC32 = false, int PRE_W_OVR = 0>
 __global__ void __launch_bounds__(128 * NW, 1)
 fp8ZeroYTileK(const __grid_constant__ ZeroYP p) {
 #if defined(__CUDA_ARCH_FEAT_SM90_ALL)
@@ -5728,8 +5741,9 @@ fp8ZeroYTileK(const __grid_constant__ ZeroYP p) {
       for (int s = 0; s < ST; ++s) mbar_init(bars + ST + s, 4 * NW);
     }
     fence_barrier_init();
-    // (#1167: pre-stage more W chunks before PDL_WAIT for L=200 NW==1 OUT/DOWN (4) and NW==2 BLK QKV (2); bit-exact)
-    constexpr int PRE_W = (NW == 1) ? ((ST < 4) ? ST : 4) : ((NW == 2 && BLK && ST >= 2) ? 2 : 1);
+    // (#1167 + C453: pre-stage W chunks before PDL_WAIT; PRE_W_OVR=5 gives full ST=5 preload for zy8N96==2 L=400 Out/Down; bit-exact)
+    constexpr int PRE_W = (PRE_W_OVR > 0) ? ((ST < PRE_W_OVR) ? ST : PRE_W_OVR)
+                        : ((NW == 1) ? ((ST < 4) ? ST : 4) : ((NW == 2 && BLK && ST >= 2) ? 2 : 1));
 #pragma unroll
     for (int s = 0; s < PRE_W; ++s) {
       if (s < nch) {
@@ -5774,7 +5788,8 @@ fp8ZeroYTileK(const __grid_constant__ ZeroYP p) {
     if (qbStage) reinterpret_cast<float2*>(sQb)[tid] = make_float2(__fmul_rn(qbPre.x, p.qkS), __fmul_rn(qbPre.y, p.qkS));
   }
   if (tid == 0) {
-    constexpr int PRE_W = (NW == 1) ? ((ST < 4) ? ST : 4) : ((NW == 2 && BLK && ST >= 2) ? 2 : 1);
+    constexpr int PRE_W = (PRE_W_OVR > 0) ? ((ST < PRE_W_OVR) ? ST : PRE_W_OVR)
+                        : ((NW == 1) ? ((ST < 4) ? ST : 4) : ((NW == 2 && BLK && ST >= 2) ? 2 : 1));
 #pragma unroll
     for (int s = 0; s < PRE_W; ++s) {
       if (s < nch) loadA(s, s);
@@ -6425,7 +6440,7 @@ inline int dgU1536Mask() {
   static const int v = getenv("AF3_DG_U1536") ? atoi(getenv("AF3_DG_U1536")) : 3;
   return v;
 }
-template <int NW, int BN, int ST, int KFIX = 0, int Y8_FMT = 0, bool U1536 = false>
+template <int NW, int BN, int ST, int KFIX = 0, int Y8_FMT = 0, bool U1536 = false, int PRE_W_OVR = 0>
 inline void launchFp8ZeroYTile(const uint8_t* x8, const uint8_t* w8Perm32, half* out, int M, int N, int K, float alpha, int liveM = -1) {
   constexpr int BM = 64 * NW, BK = 128;
   constexpr int smem = ST * (BM + BN) * BK + 128;
@@ -6442,8 +6457,8 @@ inline void launchFp8ZeroYTile(const uint8_t* x8, const uint8_t* w8Perm32, half*
   if constexpr (Y8_FMT > 0) {
     fl90::PV_HACC_USED = true; p.pvOvf = fl90::pvOvfPtr(); p.pvDiag = fl90::diffHacc8OvfPtr(); p.forceInf = tri90::diffHacc8ForceMask();
     static LF_TLS bool attrY = false;
-    using KFnY = decltype(&fp8ZeroYTileK<NW, BN, ST, KFIX, false, false, false, false, true, Y8_FMT, U1536>);
-    KFnY fn = fp8ZeroYTileK<NW, BN, ST, KFIX, false, false, false, false, true, Y8_FMT, U1536>;
+    using KFnY = decltype(&fp8ZeroYTileK<NW, BN, ST, KFIX, false, false, false, false, true, Y8_FMT, U1536, false, false, false, PRE_W_OVR>);
+    KFnY fn = fp8ZeroYTileK<NW, BN, ST, KFIX, false, false, false, false, true, Y8_FMT, U1536, false, false, false, PRE_W_OVR>;
     if (!attrY) { CK(cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, smem)); attrY = true; }
     if (nf)                                 pdlLaunch(fn, dim3(gr.y, gr.x), dim3(128 * NW), smem, p);
     else if (zyCl12On() && (gr.y % 2) == 0) pdlLaunchCl2D(fn, gr, dim3(1, 2, 1), dim3(128 * NW), smem, p);
@@ -6453,8 +6468,8 @@ inline void launchFp8ZeroYTile(const uint8_t* x8, const uint8_t* w8Perm32, half*
   if constexpr (!U1536) if (hacc8) {
     fl90::PV_HACC_USED = true; p.pvOvf = fl90::pvOvfPtr(); p.pvDiag = fl90::diffHacc8OvfPtr(); p.forceInf = tri90::diffHacc8ForceMask();
     static LF_TLS bool attrH = false;
-    using KFnH = decltype(&fp8ZeroYTileK<NW, BN, ST, KFIX, false, false, false, false, true, 0, U1536>);
-    KFnH fn = fp8ZeroYTileK<NW, BN, ST, KFIX, false, false, false, false, true, 0, U1536>;
+    using KFnH = decltype(&fp8ZeroYTileK<NW, BN, ST, KFIX, false, false, false, false, true, 0, U1536, false, false, false, PRE_W_OVR>);
+    KFnH fn = fp8ZeroYTileK<NW, BN, ST, KFIX, false, false, false, false, true, 0, U1536, false, false, false, PRE_W_OVR>;
     if (!attrH) { CK(cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, smem)); attrH = true; }
     if (nf)                                 pdlLaunch(fn, dim3(gr.y, gr.x), dim3(128 * NW), smem, p);
     else if (zyCl12On() && (gr.y % 2) == 0) pdlLaunchCl2D(fn, gr, dim3(1, 2, 1), dim3(128 * NW), smem, p);
@@ -6462,8 +6477,8 @@ inline void launchFp8ZeroYTile(const uint8_t* x8, const uint8_t* w8Perm32, half*
     return;
   }
   if constexpr (!U1536 || Y8_FMT == 0) {
-  using KFn = decltype(&fp8ZeroYTileK<NW, BN, ST, KFIX, false, false, false, false, false, 0, U1536>);
-  KFn fn = fp8ZeroYTileK<NW, BN, ST, KFIX, false, false, false, false, false, 0, U1536>;
+  using KFn = decltype(&fp8ZeroYTileK<NW, BN, ST, KFIX, false, false, false, false, false, 0, U1536, false, false, false, PRE_W_OVR>);
+  KFn fn = fp8ZeroYTileK<NW, BN, ST, KFIX, false, false, false, false, false, 0, U1536, false, false, false, PRE_W_OVR>;
   static LF_TLS bool attr = false;
   if (!attr) { CK(cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, smem)); attr = true; }
   if (nf)                                 pdlLaunch(fn, dim3(gr.y, gr.x), dim3(128 * NW), smem, p);
@@ -9247,7 +9262,11 @@ inline void runFp8OutZy(const uint8_t* x8, const uint8_t* w8Perm32, half* out, i
     // (seven stages for six K chunks: the seventh is never filled, but at 143,488 B of shared memory the call is ~0.3 us shorter
     //  than at 123,008 B on a 200-token fold - measured, GH200 12-19, stages 6 | 7 | 8 = 190.1 | 188.7 | 190.3 ms of diffusion)
     if (n96 == 1) launchFp8ZeroYTile<1, 96, 7, 768>(x8, w8Perm32, out, M, 768, 768, alpha, liveM);
-    else          launchFp8ZeroYTile<2, 96, 5, 768>(x8, w8Perm32, out, M, 768, 768, alpha, liveM);
+    else {
+      static const int pw8 = getenv("AF3_OD8_PREW2X96") ? atoi(getenv("AF3_OD8_PREW2X96")) : 5;
+      if (pw8 != 1) launchFp8ZeroYTile<2, 96, 5, 768, 0, false, 5>(x8, w8Perm32, out, M, 768, 768, alpha, liveM);
+      else          launchFp8ZeroYTile<2, 96, 5, 768>(x8, w8Perm32, out, M, 768, 768, alpha, liveM);
+    }
   }
   else if (zy8N128(M)) launchFp8ZeroYTile<1, 128, 7, 768>(x8, w8Perm32, out, M, 768, 768, alpha, liveM);
   else if (M <= 1408 && out8N64 && ((M + 127) / 128) * 12 <= smCount())
@@ -9280,8 +9299,14 @@ inline void runFp8DownZy(const uint8_t* x8, const uint8_t* w8Perm32, half* out, 
     if (n96 == 1) {
       launchFp8ZeroYTile<1, 96, 6, 1536>(x8, w8Perm32, out, M, 768, 1536, alpha, liveM);
     } else {
-      if (uZy) { launchFp8ZeroYTile<2, 96, 5, 1536, 0, true>(x8, w8Perm32, out, M, 768, 1536, alpha, liveM); return; }
-      launchFp8ZeroYTile<2, 96, 5, 1536>(x8, w8Perm32, out, M, 768, 1536, alpha, liveM);
+      static const int pw8 = getenv("AF3_OD8_PREW2X96") ? atoi(getenv("AF3_OD8_PREW2X96")) : 5;
+      if (uZy) {
+        if (pw8 != 1) launchFp8ZeroYTile<2, 96, 5, 1536, 0, true, 5>(x8, w8Perm32, out, M, 768, 1536, alpha, liveM);
+        else          launchFp8ZeroYTile<2, 96, 5, 1536, 0, true>(x8, w8Perm32, out, M, 768, 1536, alpha, liveM);
+        return;
+      }
+      if (pw8 != 1) launchFp8ZeroYTile<2, 96, 5, 1536, 0, false, 5>(x8, w8Perm32, out, M, 768, 1536, alpha, liveM);
+      else          launchFp8ZeroYTile<2, 96, 5, 1536>(x8, w8Perm32, out, M, 768, 1536, alpha, liveM);
     }
   }
   else if (zy8N128(M)) launchFp8ZeroYTile<1, 128, 6, 1536>(x8, w8Perm32, out, M, 768, 1536, alpha, liveM);
