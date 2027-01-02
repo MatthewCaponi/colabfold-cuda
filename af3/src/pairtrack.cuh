@@ -3293,7 +3293,7 @@ void pairUpdates(float* pair, const float* mask, int n, int C, const std::string
     tin90::stLateAt(3);
     int gtTinNextSlot = -1;
     if constexpr (std::is_same_v<T, half>) {
-      // AF3_GT_TIN: unset (<0) = auto (n >= 960 with non-edge wave overhead dW <= 1, plus non-edge n in 832..959 where tilesT == tilesE),
+      // AF3_GT_TIN: unset (<0) = auto (gout90::gtTinAuto: every n in 641..959, and n >= 960 with non-edge wave overhead dW <= 1),
       // 0 = force off, 1 = force on.
       static const int gtTinEnv = getenv("AF3_GT_TIN") ? atoi(getenv("AF3_GT_TIN")) : -1;
       const bool gtTinOn = gtTinEnv >= 0 ? gtTinEnv != 0 : gout90::gtTinAuto(n, tri90::smCount());

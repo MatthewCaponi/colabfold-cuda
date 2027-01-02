@@ -4749,10 +4749,22 @@ inline bool gtTinEdgeOn(int n) {
   const int rem = n & 63;
   return n >= 769 && rem > 16 && rem <= 32;
 }
-// The fused goutTrans + tin join by length (AF3_GT_TIN unset): n >= 960 with non-edge wave overhead <= 1, plus 832..959 where tilesT == tilesE.
+// The fused goutTrans + tin join by length (AF3_GT_TIN unset): n >= 960 with non-edge wave overhead <= 1, and (fable 01-02) every
+// length from 641 to 959. Rule: the join computes the next block's tin from the pair tile goutTrans still holds, which removes tin's
+// own launch and its read of the pair plane; that saving grows with the plane, the fused kernel's heavier launch does not. From 11
+// query tiles (641 tokens) the saving is the larger one at every tail class; below it loses (GH200 500 +2.0, 576 +1.7, 632 +0.9 pct
+// trunk, SXM 640 +0.4), so 640 and shorter are left alone, and from 960 the wave rule below still decides. Before, the join was
+// taken below 960 only at 832..959 where no edge form applied.
+// GH200 8-bit dense warm trunk against AF3_GT_TIN_LOW=0 in one binary (4 mirrored runs an arm): 641 -0.5 pct, 648 -0.6, 656 +0.1,
+// 671 -1.0, 672 -0.8, 680 -1.3, 681 -1.4, 703 -1.4, 704 -1.1, 712 -0.7, 713 -0.5, 840 -1.5, 872 -2.3, 873 -2.2, 904 -0.7, 936 -1.5;
+// 800 (already the 17..32 edge join) equal bytes and time. Predicted, not measured: 750 gains about 1 pct; 630 is untouched.
+// Not byte-identical at the lengths that change route; levels 0 / 1 and --no-fp8 never reach this. AF3_GT_TIN_LOW: 3 = this rule
+// (default), 2 = 641..831 only, 1 = 641..959 only where no edge form applies, 0 = the rule before (C434 bytes). Evaluated dense
+// only; the 8-bit pair chain is shared, so --spatt / --toma outputs move at the same lengths and were not re-scored.
 inline bool gtTinAuto(int L, int sms) {
   if (gtTinEdgeOn(L)) return true;
-  if (L < 832) return false;
+  static const int low = getenv("AF3_GT_TIN_LOW") ? atoi(getenv("AF3_GT_TIN_LOW")) : 3;
+  if (L < (low > 0 ? 641 : 832)) return false;
   const int rem = L & 63;
   const int tilesT = L * ((L + 63) / 64);
   const int wT = (tilesT + 3 * sms - 1) / (3 * sms);
@@ -4761,7 +4773,7 @@ inline bool gtTinAuto(int L, int sms) {
   else if (rem > 16 && rem <= 32) tilesE = L * (L / 64) + (L + 1) / 2;
   else if (rem > 32 && rem <= 48 && gtE48Auto(L, sms)) tilesE = L * (L / 64) + 3 * ((L + 3) / 4);
   const int wE = (tilesE + 3 * sms - 1) / (3 * sms);
-  return L >= 960 ? (wT - wE) <= 1 : (tilesT == tilesE);
+  return L >= 960 ? (wT - wE) <= 1 : ((low >= 2 && L < 832) || (low >= 3) || tilesT == tilesE);
 }
 inline bool canFuseTin8(int n) {
   static const bool enabled = !getenv("AF3_FUSE_GOUT_TRANS") || atoi(getenv("AF3_FUSE_GOUT_TRANS")) != 0;

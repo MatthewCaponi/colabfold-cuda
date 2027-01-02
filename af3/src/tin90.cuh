@@ -1766,6 +1766,8 @@ inline bool edge257() {
 }
 // (one predicate for the three sites that ask it - run() below and the two FUSE_TIN8 arming sites in pairtrack.cuh: the
 // lengths whose triangle-in projection keeps the f16 edge-tile form. The callers keep their own plane / SM / E8 conditions.)
+// (claude 01-02: every window here lies below 641, the floor of the goutTrans + tin join (gout90::gtTinAuto). A window above 640
+// must also go into the ORBIT preflight in pairtrack.cuh, which asks gtTinAuto but not this predicate.)
 inline bool edgeWindow(int n, bool tinFast) {
   return (n >= 193 && n <= 207) || ((edge257() || !tinFast) && n >= 257 && n <= 268) || (tinFast && edge513() && n >= 513 && n <= 528);
 }
