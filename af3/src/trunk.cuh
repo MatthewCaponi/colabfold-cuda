@@ -2119,7 +2119,12 @@ inline bool on(const Trunk& t, const std::string& P, int nb, int Ct, int Cq, boo
   // 600 tokens R10 on a GH200 - AF3_TMPL64=3 still takes them in both modes. #656-8b: the 8-bit kernels where ok8 allows;
   // anything else keeps tpad, decided here)
   if (eight() && !ok8(t, P) && !(fall16(t.n) && (real8Env() || tpad::noTemplate(P)))) return false;
-  static const int maxN = getenv("AF3_TMPL64_MAXN") ? atoi(getenv("AF3_TMPL64_MAXN")) : 1408;    // (1.524 GB of scratch at 1,400 with alias on, 2.282 GB off; not sized past it)
+  // (claude: to 2,048 tokens; it stopped at 1,408 only because nobody had sized it further. GH200, whole fold at 1,472 / 1,632 /
+  //  1,965 / 2,016 tokens: 8-bit -2.1 / -1.9 / -1.9 / -1.8 %, 16-bit -1.0 / -.9 / -.8 / -.6 %, for +.75 / +1.0 / +1.4 / +1.5 GB of
+  //  peak memory. CA lDDT on 15 natural mixtures of 1,418..1,965 tokens, 4 seeds x 5: 8-bit -.0011 of .9273, 16-bit -.0004 of
+  //  .9278. --spatt and --toma jobs keep 1,408: not checked there. AF3_TMPL64_MAXN, where set, is taken as it is; 1408: as before)
+  static const int maxEnv = getenv("AF3_TMPL64_MAXN") ? atoi(getenv("AF3_TMPL64_MAXN")) : INT_MIN;
+  const int maxN = maxEnv != INT_MIN ? maxEnv : (lfmath::spattRequested() || lfmath::tomaRequested() ? 1408 : 2048);
   if (t.n < 128 || t.n > maxN || !hopperKernels() || !bf16Tensor() || !MASK_ALL_ONES) return false;
   if (RESIDUAL_INTO || RESIDUAL_UNTRANSPOSED || tin90::LNH.want || M.flag("trunk.dialect.parallelPairformer")) return false;
   if (fl90::PV_HACC_OFF || fl90::PV_HACC_HOLD) return false;       // (an overflow replay: the old path)

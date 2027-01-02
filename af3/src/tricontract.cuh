@@ -487,7 +487,10 @@ inline bool bf16ContractLt(int np, size_t cs, int C, float alpha, const __nv_bfl
     static const bool sayEnv = getenv("AF3_TC16_LT_SAY") && atoi(getenv("AF3_TC16_LT_SAY"));
     static const size_t ltVer = cublasLtGetVersion();
     const bool offList = wantTile == 0 && tileEnv < 0 && np > 1008 && np < 1408 && np != 1200 && offEnv > 0;
-    if (offList) pl.ok = ltOffGridTile201(lt, pl.op, pl.l, pl.l, pl.l, pl.l, offEnv, "bf16ContractLt", np, &pl.algo);
+    // (Matthew Caponi, ORBIT, #127/8301380697 and 8301469496: 13.1.0 has the same tile under 201 - nvjet_sm90_tst_176x128_64x5 by
+    //  CUPTI - and at 1,201 tokens it takes 1.34 % off an H100 SXM fold against the heuristic's 248, 320x128_64x3. This site only: the
+    //  8-bit sites that share the helper were not timed on that version)
+    if (offList) pl.ok = ltOffGridTile201(lt, pl.op, pl.l, pl.l, pl.l, pl.l, offEnv == 1 && ltVer == 130100 ? 2 : offEnv, "bf16ContractLt", np, &pl.algo);
     const bool offTook = pl.ok;
     // (fable #717c: any other width from 592 up without a tile of its own, and the widths above where 201 is not offered - the
     // first plain candidate where a coop one leads the site's own list of 8, see ltFirstPlain. Fold timer, rule on | off in one
