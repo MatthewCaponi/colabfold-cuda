@@ -3252,7 +3252,7 @@ inline bool flQ8Slots2(int n, int lastKeys) {
   // 512 505.1 -> 502.2, 544 613.2 -> 609.2; with the late fork from 449 (tin90.cuh stLateFor) together 449 -2.5 pct,
   // 480 -1.7, 512 -1.6, 544 -1.5. AF3_FL8_QS2_GAP=0 = the hole as before.)
   static const bool gap = !(getenv("AF3_FL8_QS2_GAP") && !atoi(getenv("AF3_FL8_QS2_GAP")));
-  return env >= 0 ? env != 0 : ((n >= 385 && n <= 1408 && (gap || n <= 448 || n >= 577)) && (qt1 != 16 || qPackedOn(n) || n == 984 || n == 992));   // (Danial Gharaie: 984/992; claude: 385..448 -0.84ms 6/6 SXM, 11/12 GH200)
+  return env >= 0 ? env != 0 : ((n >= 385 && n <= q8LongMax() && (gap || n <= 448 || n >= 577)) && (qt1 != 16 || qPackedOn(n) || n == 984 || n == 992));   // (Danial Gharaie: 984/992; claude: 385..448 -0.84ms 6/6 SXM, 11/12 GH200)
 }
 
 template <int LAST>
