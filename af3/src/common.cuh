@@ -334,16 +334,29 @@ inline int q8LongMax() {
 }
 // (the 8-bit half of flTail16 below) Keys of the last tile as the 8-bit 4x4 reader's LAST sees them in a dense pass: 17..32 run the 48-key
 // body, which has the packed Q; the planes are written in whole 64-key tiles. AF3_TAIL48_8: bit i = tile counts 4k + i, 0 off
+// (fable 01-02) Lower bound of the packed Q plane: 321, where the 8-bit 4x4 reader starts (s8New4). It was 961, the reader's own
+// start when the packed plane was measured (#664 / #775); the reader went down to 321 on 12-20 (#819) and the plane did not follow.
+// Without it a last key tile of 33..64 keys has no frozen reader instance (flFrozen8 asks for qHint and qOrd). Same bytes.
+// GH200 8-bit dense warm R10 S5 T200, n 4, 321 against 961 in one binary, trunk pct: 368 -1.8, 384 -1.5, 448 -.8, 512 +.1,
+// 640 -1.1, 704 -.4, 768 -1.4, 896 .0, 960 -.4. Unpacked frozen form (claude k389): slower at 12 of 12. Last tiles of 1..32 keys
+// and 4k + 1 tile counts keep their route (400 / 600 / 800 among them); jobs with --spatt or --toma keep 961 (not tested there).
+// AF3_Q_PACKED_MIN=961 restores.
+inline int qPackedMin() {
+  static const int v = getenv("AF3_Q_PACKED_MIN") ? std::max(321, atoi(getenv("AF3_Q_PACKED_MIN"))) : 321;
+  return lfmath::allowApprox2() && !lfmath::spattRequested() && !lfmath::tomaRequested() ? std::min(961, v) : 961;
+}
+// The 961 in flTail8 below stays, and is measured now: the 48-key promotion of 17..32-key tails at 321..960 is level, same bytes
+// (trunk pct, n 4: 408 +.9, 472 +.3, 600 +.2, 664 +.3, 736 -.3, 864 .0, 928 -.1).
 inline int flTail8(int n) {
   static const int v = getenv("AF3_TAIL48_8") ? atoi(getenv("AF3_TAIL48_8")) : 13;
   const int last = (n - 1) % 64 + 1, q = (n + 63) / 64;
   return ((v >> (q % 4)) & 1) && (q % 4) != 1 && n >= 961 && n <= q8LongMax() && last > 16 && last <= 32 && lfmath::allowApprox2() && qPackedPadPass() ? 48 : last;
 }
 inline bool qPackedOn(int n) {
-  static const int lo = getenv("AF3_Q_PACKED") ? atoi(getenv("AF3_Q_PACKED")) : 961;
+  static const int lo = getenv("AF3_Q_PACKED") ? atoi(getenv("AF3_Q_PACKED")) : 321;
   static const bool padOff = getenv("AF3_Q_PACKED_PAD") && atoi(getenv("AF3_Q_PACKED_PAD")) == 0;
   const bool rows8 = (n & 7) == 0 || (!padOff && lfmath::allowApprox2() && qPackedPadPass());
-  return lo > 0 && n >= lo && n >= 961 && n <= q8LongMax() && rows8 && ((n + 63) / 64) % 4 != 1 && flTail8(n) > 32;
+  return lo > 0 && n >= lo && n >= qPackedMin() && n <= q8LongMax() && rows8 && ((n + 63) / 64) % 4 != 1 && flTail8(n) > 32;
 }
 // (fable #664c: L2 eviction hints on the packed Q reader - AF3_Q_HINT 0 off, 1 (default) Q requests evict_first,
 // 2 = 1 + bias requests evict_last; #670: AF3_Q_ORDER 0 off, 1 (default) head-major item order; see streamRows8_4x4K in flash90.cuh)
