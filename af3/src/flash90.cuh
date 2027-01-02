@@ -4579,12 +4579,19 @@ struct Rc8Fork {
         !p.use195 || p.outSc != 1.f || p.pv8Th != 12.5f || stride < n ||
         !flQ8Slots2(n, last) || !flFrozen8(p, last) || (trunkPdlMask(true, n) & 24)) return 0;
     // Fit to the 132-SM sweep. More key tiles need more row CTAs.
-    const int c = (712 + (t + 8) / 2) / (t + 8);
+    int c = (712 + (t + 8) / 2) / (t + 8);
+    // Conservative split lift for rows > 4 groups of 4 query tiles (t > 16, i.e. t=17..20 where (712+(t+8)/2)/(t+8)
+    // falls into the c*(t+8)<=702 trough); keeps t<=16 and t>=21 identical, and steps past the t==19 LAST48 %5==0 ban.
+    if (t > 16) {
+      const int cAlt = (752 + (t + 9) / 2) / (t + 9);
+      if (cAlt > c) c = cAlt;
+    }
     // Keep the selected specialization when changing the scheduler grid.
     if (t == 16 && last == 48) {
       Params a = p, b = p;
       if (fillSplit16(a, sms, t) != fillSplit16(b, sms - c, t)) return 0;
     }
+    if (t == 19 && last == 48 && (sms - c) % 5 == 0) ++c;
     if (t == 19 && last == 48 && (sms - c) % 5 == 0) return 0;
     return c;
   }
