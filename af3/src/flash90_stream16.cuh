@@ -1708,7 +1708,9 @@ __global__ void __launch_bounds__(640, 1) streamRows16_4x4K(const __grid_constan
   const int qt1 = (n + BQ - 1) / BQ, rg4 = (p.rows + 3) / 4;
   // First 8-key block of a last tile of N keys that may hold keys past n. 48 serves tails of 17..48 (flTail16), the others 16 keys of slack.
   // (loadBiasHi of the SPLIT body masks keys 32..47 only: SPLIT is 16 query tiles, flTail16 widens 18..20 only)
-  auto padFirst = [](int N) constexpr { return N == 48 ? 2 : N / 8 - 2; };
+  // (fable 01-02: the row-major 48-key body masks from key 0, so a last tile of 1..15 keys is valid in it too - flTail16 sends those
+  // at 19 and 20 query tiles in dense passes. Same bytes for every tail it served before; the SPLIT body (16 query tiles) is not touched)
+  auto padFirst = [](int N) constexpr { return N == 48 ? (SPLIT ? 2 : 0) : N / 8 - 2; };
   // (claude, #154) quads, then triples: qt1 = 4 nQuad + 3 nTrip (below: nTrip = the QUAD count, nPair = the TRIPLE
   // count, isPair = a triple item - the 4x3 names kept so the diff stays small)
   const int nPair = (4 - (qt1 % 4)) % 4;

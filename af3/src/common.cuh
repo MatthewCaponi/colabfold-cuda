@@ -391,9 +391,25 @@ inline bool p6_16On() {
 // Blk32K, packed Q, P6, head pairs); the 32-key body has none of them and costs more a tile. Every plane is written in whole 64-key tiles,
 // so a tail of 17..32 may run as 48: one rule for reader and producers. AF3_TAIL48=0: tails as they are
 inline bool tail48On() { static const bool v = !(getenv("AF3_TAIL48") && !atoi(getenv("AF3_TAIL48"))); return v && p6_16On(); }
+// (fable 01-02) At 19 and 20 query tiles a last tile of 1..16 keys runs as 48 too: its own 16-key body has none of the 48-key
+// body's forms and cost MORE a launch than 48 keys do (GH200 16-bit dense, 1.558 against 1.462 ms at 1,168 / 1,176). At 18 tiles
+// (4k + 2) the 16-key tail has its P8 pair items (p8Tail16) and is as fast as the 48-key body (1,096 +0.2 pct, 1,104 level), so it
+// stays. GH200 16-bit dense warm trunk, rule against AF3_TAIL48_MIN=17 in one binary: 1,153 -1.9 pct, 1,160 -1.6, 1,168 -1.8,
+// 1,224 -2.1, 1,232 -1.9. Predicted, not measured: 1,217 about -2 pct; 1,216 (a 64-key last tile) untouched. Not byte-identical
+// at the 32 lengths it moves (1,153..1,168, 1,217..1,232), 16-bit level 2 only; the 48-key body masks from key 0 for this
+// (flash90_stream16.cuh padFirst). AF3_TAIL48_MIN=<k>: shortest promoted tail at every tile count (17 = the rule before).
+// Evaluated dense only; passes with sparse attention keep the rule before (tail48DensePass).
+// (claude, review) Dense passes only: a 1..16-key tail in a sparse 48-key instance (item lists, masks) was never run, so a pass
+// with sparse attention keeps 17. Writer and reader of a pass see the same flag, as with p8Tail16.
+inline bool tail48DensePass();   // (= !SPARSE_PASS, defined with the sparse state below)
+inline int tail48Min(int q) {
+  static const int env = getenv("AF3_TAIL48_MIN") ? std::max(1, atoi(getenv("AF3_TAIL48_MIN"))) : 0;
+  if (!tail48DensePass()) return 17;
+  return env ? env : (q == 18 ? 17 : 1);
+}
 inline int flTail16(int n) {
   const int q = (n + 63) / 64, last = (n - 1) % 64 + 1;
-  return tail48On() && !PV_HACC_OFF && !PV_HACC_HOLD && q >= 18 && q <= 20 && last > 16 && last <= 32 ? 48 : last;
+  return tail48On() && !PV_HACC_OFF && !PV_HACC_HOLD && q >= 18 && q <= 20 && last >= tail48Min(q) && last <= 32 ? 48 : last;
 }
 inline bool blk32kP6Win(int n) {
   const int q = (n + 63) / 64, last = flTail16(n);
@@ -650,6 +666,7 @@ inline bool p8Tail16() {
   return v && lfmath::allowApprox2() && !SPARSE_PASS;
 }
 inline bool qPackedPadPass() { return !SPARSE_PASS; }
+inline bool tail48DensePass() { return !SPARSE_PASS; }
 inline LF_TLS unsigned SPARSE_CALLS = 0;
 inline LF_TLS unsigned SPARSE_LM64_CALLS = 0;
 inline LF_TLS unsigned SPARSE_LM64_QKVG_CALLS = 0;
