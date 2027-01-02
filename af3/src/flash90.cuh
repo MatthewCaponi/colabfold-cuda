@@ -828,9 +828,13 @@ inline bool blk32kRhAuto(int n) {
 // 1,232 +0.1%), and 33..48 loses (1,000 +0.9%, 1,008 +1.1%, 1,136 +0.4%, 1,200 +1.3%, 1,392 +0.9%). Level 2, mode 3 with
 // approximate exps only (measured there). One predicate for the dispatch and for both producers' layouts: 4x3 reads neither the
 // transposed bias (biasT16Takes) nor the packed Q (common.cuh q16PackedOn, never on at 16 query tiles). AF3_FL_SHORT16_4X3=0: 4x4
+// (fable / claude, 2027-01-02) The 16-tile half no longer pays in a dense pass: the 4x4 form has the transposed bias and P6 now. 4x4 against the
+// detour, 16-bit dense R10 S5 T200 warm, equal bytes, GH200: 968 -0.27 pct of the fold, 976 -0.36, 984 -1.08, 992 -0.15. AF3_FL_SHORT16_4X3=2: as before
 inline bool short16To4x3(int n) {
   static const bool on = !(getenv("AF3_FL_SHORT16_4X3") && !atoi(getenv("AF3_FL_SHORT16_4X3")));
+  static const bool dense16 = getenv("AF3_FL_SHORT16_4X3") && atoi(getenv("AF3_FL_SHORT16_4X3")) == 2;
   const int last = (n - 1) % BK + 1, qt1 = (n + BQ - 1) / BQ;
+  if (qt1 == 16 && !dense16 && !SPARSE_PASS) return false;
   if ((qt1 % 4) == 2 && p8Tail16()) return false;      // (fable: the 4x4 form has its P8 pair items at a 16-key tail - common.cuh p8Tail16)
   if (!on || last > (qt1 == 16 ? 32 : 16) || n < 961 || n > 1408 || ((qt1 % 4) != 2 && qt1 != 16) || !lfmath::allowApprox2() || !approxExpAllowed()) return false;
   return pvHaccPlan(n, 4, 32, false, false).mode == 3;
