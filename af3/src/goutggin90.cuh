@@ -65,6 +65,7 @@ inline float qkvVShift(float vScalePlan, int n, bool v8tPlan) {
   static const bool set16 = getenv("AF3_VSHIFT16") != nullptr;
   if (!fp8TriHopper()) return set16 || n <= 1408 ? c16 : 0.f;
   if (set8) return c8;
+  if (v8tPlan && n > 1408 && fl90::edgeV8T(n)) return 0.75f;   // (with kvRnd8Mode's finer Q / K: see edgeV8TLong)
   return (v8tPlan && n >= min8 && n <= 1408) ? big8 : 0.f;
 }
 inline const half* foldZeroSumRows(const half* src, int ldN, int n0, int N, const float* g, const float* b, float kshift = 0.f, float vshift = 0.f, bool capMissNull = false) {

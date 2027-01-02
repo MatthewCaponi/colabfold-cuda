@@ -789,13 +789,19 @@ inline bool v8tWindow(int n, int pv8) {
 }
 // (#721) A tail of 1..16 columns gives the pair projections their edge tiles, and those write no V^T tiles: the attention behind
 // them then runs the 8-bit 4x4 form on the plain planes. 385..448 already keeps whole tiles for that reason (flS8_400). The
-// same for every other length of the V^T window with whole groups of four rows; level 2 only. Not above 1,408 tokens: the V shift
-// ends there and the attention's 8-bit V then costs confidence (GH200, crops of a 2,048-token job, on - off by seed: 2,000 tokens
-// pLDDT -0.44 +- 0.16, 11 of 12 seeds down; 1,808 -0.29 +- 0.18; another rounding of the same path +0.04 / +0.05).
-// AF3_EDGE_V8T=0: edge tiles
+// same for every other length of the V^T window with whole groups of four rows; level 2 only. AF3_EDGE_V8T=0: edge tiles
+// (claude, 2027-01-02) Above 1,408 tokens too, but with a finer V, Q and K there. With no V shift and the early passes' one-bit Q / K the route cost
+// confidence (2,000 tokens pLDDT -0.44 +- 0.16) and, on a six-chain complex of 1,422, clashes (224 -> 416). With the shift c = .75
+// (qkvVShift: one kept bit of V is then a step of .25) and two-bit Q / K in every pass (kvRnd8Mode: mode 4): fresh seeds of the same complex 298 -> 269
+// clashes, mixtures of 1,418..1,872 tokens lDDT +.0001. GH200 fold -5.7 pct (1,418), -6.2 (1,422), -7.5 (1,872). Every length above
+// 1,408 with a last tile of 1..16 inside the V^T window (v8tWindow: to 2,048 by default, so up to 2,000 tokens), no other. AF3_EDGE_V8T_LONG=0: edge tiles there, as before
+inline bool edgeV8TLong(int n) {
+  static const bool on = !(getenv("AF3_EDGE_V8T_LONG") && !atoi(getenv("AF3_EDGE_V8T_LONG")));
+  return on && n > 1408;
+}
 inline bool edgeV8T(int n) {
   static const bool on = !(getenv("AF3_EDGE_V8T") && !atoi(getenv("AF3_EDGE_V8T")));
-  return on && n > 448 && n <= 1408 && (n & 63) >= 1 && (n & 63) <= 16 && lfmath::allowApprox2() && !PV_HACC_OFF && !PV_HACC_HOLD && kv8pOn(n) && v8tWindow(n, 4);
+  return on && n > 448 && (n <= 1408 || edgeV8TLong(n)) && (n & 63) >= 1 && (n & 63) <= 16 && lfmath::allowApprox2() && !PV_HACC_OFF && !PV_HACC_HOLD && kv8pOn(n) && v8tWindow(n, 4);
 }
 // (#721, the 16-bit half: the Blk32K tiles - level 2: from 1,300 tokens - are not written by edge tiles either. AF3_EDGE_B32=0)
 inline bool edgeB32(int n) {
@@ -3325,7 +3331,8 @@ inline uint8_t kvRnd8Mode(int n) {
   static const int modeC = trunkCoarseEnv("AF3_TRUNK_COARSE_KV8", 3, 0, 6);
   static const int minL = getenv("AF3_KVRND8_MIN") ? atoi(getenv("AF3_KVRND8_MIN")) : 577;
   static const bool pvOff = (getenv("AF3_FL_PV_HACC") && !atoi(getenv("AF3_FL_PV_HACC")));
-  const int um = lfmath::TRUNK_COARSE ? modeC : mode;
+  static const bool setC = getenv("AF3_TRUNK_COARSE_KV8") && *getenv("AF3_TRUNK_COARSE_KV8");      // (a set value is used at every length)
+  const int um = lfmath::TRUNK_COARSE && (setC || !(n > 1408 && fl90::edgeV8T(n))) ? modeC : mode;
   return (um > 0 && !pvOff && n >= minL && fp8TriHopper() && lfmath::allowApprox2() && !fl90::PV_HACC_OFF && !fl90::PV_HACC_HOLD) ? (uint8_t)um : 0u;
 }
 // (#1131) the 16-bit diffusion products' other operand: low mantissa bits rounded away (half up in magnitude) where a kernel
