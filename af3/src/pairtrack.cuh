@@ -1200,10 +1200,15 @@ inline int trianglePlaneSize(int n, int C = 0) {      // (C: the pair channels w
     // -0.86%, 980 (992 -> 1024) -0.72%, 1110 (1120 -> 1152) -1.12%, 1240 (1248 -> 1280) -0.44%, 1365 (1376 -> 1408) -0.51%.
     // A width 32 short of an ODD multiple of 64 is not taken: 928 -> 960 +0.03%, 1056 -> 1088 +0.21% / -0.03%, 1184 -> 1216
     // -0.20%, 1312 -> 1344 -0.28%, 672 -> 704 -0.05%; nor is anything under 736 (544 -> 576 changed bytes and lost 0.46%).
-    // Only the widths that were timed, 736..1376: above, the wider planes are memory nobody measured (at 1376 tokens the
+    // Memory: at 1376 tokens the
     // three planes grow by 43.5 MiB, 4.7%; at 736 by 23.5 MiB, 8.9%). 128 channels only, as the lines above. No benchmark
     // width is in the class. AF3_TRI8_LD=-3: without this class, the rest as today)
-    if (C == 128 && g == -1 && m >= 736 && m <= 1376 && (m % 128) == 96) return m + 32;
+    // (claude: three more widths of the class, above the old end at 1,376, which was only where the timing had stopped. GH200, 8-bit dense
+    // R10 S5 T200, warm, n = 2 mirrored, same bytes: 1,632 tokens (1632 -> 1664) -0.62% of the fold, 1,760 (-> 1792) -0.54%, 1,888 (-> 1920)
+    // -0.60%; 1,745 and 1,873 same bytes. The two others, 1504 (-> 1536, -1.3%) and 2016 (-> 2048, -1.65%), make the contraction library
+    // change its plan and the bytes: not taken here. Level 2 dense jobs only; --spatt / --toma and the other levels keep 1,376)
+    const bool longLd = lfmath::allowApprox2() && !lfmath::spattRequested() && !lfmath::tomaRequested() && m >= 1632 && m <= 1888;
+    if (C == 128 && g == -1 && ((m >= 736 && m <= 1376) || longLd) && (m % 128) == 96) return m + 32;
   }
   return m;
 }

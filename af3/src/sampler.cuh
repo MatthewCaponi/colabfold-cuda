@@ -1630,10 +1630,13 @@ inline std::vector<float> sample(int steps, const std::vector<uint64_t>& seeds, 
       static const bool orbitAggReval = !(getenv("AF3_ORBIT_AGG_REVAL") && !atoi(getenv("AF3_ORBIT_AGG_REVAL")));
       if (orbitAggReval && orbitAggMode() && !ATOM_TOMA_OVR && !SCRATCH_NS && ns == 5 &&
           dfOpt->enc.C == 128 && dfOpt->enc.perToken == 768) {
-        const AtomShape shOrb = atomShape();
-        const size_t q1Orb = (size_t)shOrb.subsets * (size_t)shOrb.queries;
-        if (shOrb.dense > 0 && shOrb.dense <= 32 && q1Orb <= ((size_t)1 << 24))
-          (void)orbitPrepare(orbitAggMode(), shOrb.tokens, shOrb.dense, (int)q1Orb, ns);
+        const auto itOrb = SCRATCH.find("orbit.aggr.plan");
+        if (itOrb != SCRATCH.end() && itOrb->second.first) {
+          const AtomShape shOrb = atomShape();
+          const size_t q1Orb = (size_t)shOrb.subsets * (size_t)shOrb.queries;
+          if (shOrb.dense > 0 && shOrb.dense <= 32 && q1Orb <= ((size_t)1 << 24))
+            (void)orbitPrepare(orbitAggMode(), shOrb.tokens, shOrb.dense, (int)q1Orb, ns);
+        }
       }
       destroyDiffusionGraphs(*dfOpt);
       const int headSteps = unroll > 1 ? loopSteps % unroll + 2 * unroll : 0;   // (the rest is a multiple of unroll, >= unroll)
