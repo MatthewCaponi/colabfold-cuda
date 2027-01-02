@@ -416,9 +416,16 @@ inline int tail48Min(int q) {
   if (!tail48DensePass()) return 17;
   return env ? env : (q == 18 ? 17 : 1);
 }
+// (fable 01-02, 16 query tiles) 977..992 were never offered the 48-key body (no loss on record: the rule was written for 18..20 tiles),
+// and the C434 length map had 992 dearer than 1,000. A last key tile of 17..32 keys at 16 query tiles takes it now, and with it the
+// packed layout of 993..1,008; tails of 1..16 keys stay out (the 16-tile body masks from its third key block). Dispatch only, equal
+// bytes. GH200 16-bit dense warm trunk against the switch in one binary: 984 -1.3 pct, 988 -1.4. Dense passes only; evaluated dense
+// only. Left alone: 961..976, 1,009..1,024, 17 query tiles, the seven scored lengths. AF3_TAIL48_Q16=0: as before.
+inline bool tail48Q16() { static const bool v = !(getenv("AF3_TAIL48_Q16") && !atoi(getenv("AF3_TAIL48_Q16"))); return v && tail48DensePass(); }
 inline int flTail16(int n) {
   const int q = (n + 63) / 64, last = (n - 1) % 64 + 1;
-  return tail48On() && !PV_HACC_OFF && !PV_HACC_HOLD && q >= 18 && q <= 20 && last >= tail48Min(q) && last <= 32 ? 48 : last;
+  const bool q16 = q == 16 && last >= 17 && tail48Q16();
+  return tail48On() && !PV_HACC_OFF && !PV_HACC_HOLD && ((q >= 18 && q <= 20 && last >= tail48Min(q)) || q16) && last <= 32 ? 48 : last;
 }
 // (fable 01-02) A last key tile of 49..63 keys at 18..20 query tiles is in the window too. It ran the 64-key 4x4 body without
 // Blk32K / packed Q / P6 while the full 64-key tile had them, so 1,205 cost more trunk than 1,216 (GH200 16-bit map). The 64-key
@@ -430,10 +437,13 @@ inline bool p6Tail64On() {
   static const bool v = !(getenv("AF3_P6_TAIL64") && !atoi(getenv("AF3_P6_TAIL64")));
   return v && tail48DensePass();
 }
+// (fable 01-02) ...and at 16 query tiles the window no longer asks for n % 8 == 0: 993..1,007 (and 977..991 through flTail16) join
+// 1,000 / 1,008. GH200, same protocol, equal bytes: 997 -0.5 pct trunk, 1,001 -0.5, 1,006 -0.7, 995 -0.1. AF3_P6_PAD16=0: as before.
+inline bool p6Pad16On() { static const bool v = !(getenv("AF3_P6_PAD16") && !atoi(getenv("AF3_P6_PAD16"))); return v && tail48DensePass(); }
 inline bool blk32kP6Win(int n) {
   const int q = (n + 63) / 64, last = flTail16(n);
   const bool rh = last > 32 && last <= 48;
-  return p6_16On() && ((q == 16 && rh && (n & 7) == 0) || (q >= 18 && q <= 20 && (rh || last == 64 || (last > 48 && p6Tail64On()))));
+  return p6_16On() && ((q == 16 && rh && ((n & 7) == 0 || p6Pad16On())) || (q >= 18 && q <= 20 && (rh || last == 64 || (last > 48 && p6Tail64On()))));
 }
 // (#802) 16-bit level-2 Blk32K + biasT16 + Q16_PACKED in streamRows16_4x3K<32, true> for n in [785, 800] (8-aligned);
 // AF3_4X3_B32=0 restores stock layout. SXM 700W OB0 R10 ABBA at 800 16a2: trunk -5.50 +- 2.14 ms (6/6), bit-exact.
