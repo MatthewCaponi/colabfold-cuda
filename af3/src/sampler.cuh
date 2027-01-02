@@ -1625,6 +1625,16 @@ inline std::vector<float> sample(int steps, const std::vector<uint64_t>& seeds, 
         if (afw.e8) lfmath::ATOM_E8_USED = true;
         if (afw.ffnE8) lfmath::ATOM_FFN_E8_USED = true;
       }
+      // Revalidate ORBIT aggregate plan after step-1 scratch releases (e.g. precomputeNow at diffusion.cuh:8619)
+      // so 16-bit CUDA graph captures hit orbitProjK instead of falling back to aggregateGatherLnHK8 (#2438).
+      static const bool orbitAggReval = !(getenv("AF3_ORBIT_AGG_REVAL") && !atoi(getenv("AF3_ORBIT_AGG_REVAL")));
+      if (orbitAggReval && orbitAggMode() && !ATOM_TOMA_OVR && !SCRATCH_NS && ns == 5 &&
+          dfOpt->enc.C == 128 && dfOpt->enc.perToken == 768) {
+        const AtomShape shOrb = atomShape();
+        const size_t q1Orb = (size_t)shOrb.subsets * (size_t)shOrb.queries;
+        if (shOrb.dense > 0 && shOrb.dense <= 32 && q1Orb <= ((size_t)1 << 24))
+          (void)orbitPrepare(orbitAggMode(), shOrb.tokens, shOrb.dense, (int)q1Orb, ns);
+      }
       destroyDiffusionGraphs(*dfOpt);
       const int headSteps = unroll > 1 ? loopSteps % unroll + 2 * unroll : 0;   // (the rest is a multiple of unroll, >= unroll)
       auto captureBody = [&](cudaGraph_t bodyGraph, cudaGraphConditionalHandle condH, int stopAt, int bodySteps, int tomaActive = 0, bool atomaActive = false, int tomaPhase0 = 0) {
